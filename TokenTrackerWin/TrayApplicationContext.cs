@@ -876,7 +876,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 OnCheckUpdatesClicked();
                 break;
             case "updateNow":
-                _ = RunDashboardUpdateNowAsync();
+                PromptAndInstallPendingUpdate();
                 break;
             case "openAbout":
                 OpenInBrowser(Constants.GitHubUrl);

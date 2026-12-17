@@ -62,13 +62,13 @@ To erase everything TokenTracker knows about you, delete that directory. `tokent
 | **Update check** | `api.github.com` | Nothing but the request itself | Windows: once at launch. macOS: only when you click "Check for Updates" |
 | **Pricing data refresh** | `raw.githubusercontent.com` | Nothing but the request itself (public model pricing JSON from BerriAI/litellm) | At most once every 24 hours when the local pricing cache is missing or stale |
 
-Heartbeat, dashboard analytics, and Sentry error reporting are disabled together by a single switch:
+In this fork the heartbeat, dashboard analytics, and Sentry error reporting are **off by default** and are enabled together by a single opt-in:
 
 ```bash
-export TOKENTRACKER_NO_TELEMETRY=1     # or DO_NOT_TRACK=1
+export TOKENTRACKER_TELEMETRY=1        # or "telemetry": true in config.json
 ```
 
-You can also set `"telemetry": false` in `~/.tokentracker/tracker/config.json`. On localhost and inside the desktop apps, the dashboard asks the local server for this preference before initialising analytics — and if the answer cannot be confirmed, analytics stays **off** (fail-closed).
+`TOKENTRACKER_NO_TELEMETRY=1`, `DO_NOT_TRACK=1`, or `"telemetry": false` in `~/.tokentracker/tracker/config.json` override the opt-in. On localhost and inside the desktop apps, the dashboard asks the local server for this preference before initialising analytics — and if the answer cannot be confirmed, analytics stays **off** (fail-closed).
 
 Audit: [`src/lib/telemetry.js`](../src/lib/telemetry.js), [`dashboard/src/lib/analytics.js`](../dashboard/src/lib/analytics.js), [`src/lib/sentry.js`](../src/lib/sentry.js), [`dashboard/src/lib/sentry.js`](../dashboard/src/lib/sentry.js), [`src/lib/pricing/litellm-fetcher.js`](../src/lib/pricing/litellm-fetcher.js).
 
@@ -152,7 +152,8 @@ AI providers whose quota endpoints TokenTracker reads (Anthropic, OpenAI, Cursor
 
 | Variable | Effect |
 |---|---|
-| `TOKENTRACKER_NO_TELEMETRY=1` | Disables the daily heartbeat **and** dashboard analytics |
+| `TOKENTRACKER_TELEMETRY=1` | Opts in to the daily heartbeat, dashboard analytics, and Sentry (all off by default in this fork) |
+| `TOKENTRACKER_NO_TELEMETRY=1` | Disables the daily heartbeat **and** dashboard analytics, overriding an opt-in |
 | `DO_NOT_TRACK=1` | Same as above (respects the standard) |
 | `TOKENTRACKER_DISABLE_GIT_ATTRIBUTION=1` | Stops TokenTracker running `git log` inside your project directories |
 

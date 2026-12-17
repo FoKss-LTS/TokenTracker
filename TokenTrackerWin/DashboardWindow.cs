@@ -527,6 +527,11 @@ internal sealed class DashboardWindow : Window
                         var json = JsonSerializer.Serialize(result);
                         await core.ExecuteScriptAsync("window.dispatchEvent(new CustomEvent('tokentracker:cloud-export-result',{detail:" + json + "}));");
                     }
+                    else if (!ReferenceEquals(sender, core)
+                             || !CloudUsageExport.PermitsSource(e.Source, core.Source, _server.BaseUrl))
+                    {
+                        Log("ignored a web message from outside the local dashboard");
+                    }
                     else if (t.GetString() == "oauth"
                         && doc.RootElement.TryGetProperty("url", out var u) && u.GetString() is { } url)
                     {
@@ -560,11 +565,8 @@ internal sealed class DashboardWindow : Window
                         {
                             if (doc.RootElement.TryGetProperty("value", out var externalValue)
                                 && externalValue.GetString() is { } externalUrl
-                                && Uri.TryCreate(externalUrl, UriKind.Absolute, out var externalUri)
-                                && string.IsNullOrEmpty(externalUri.UserInfo)
-                                && (externalUri.Scheme == Uri.UriSchemeHttps
-                                    || (externalUri.Scheme == Uri.UriSchemeHttp && externalUri.IsLoopback)))
-                                OpenInBrowser(externalUri.AbsoluteUri);
+                                && ExternalUrlPolicy.IsAllowed(externalUrl))
+                                OpenInBrowser(new Uri(externalUrl).AbsoluteUri);
                         }
                         else NativeActionRequested?.Invoke(name);
                     }
@@ -1180,6 +1182,11 @@ internal sealed class DashboardWindow : Window
 
     private static void OpenInBrowser(string url)
     {
+        if (!ExternalUrlPolicy.IsAllowed(url))
+        {
+            Log("refused to open a non-web URL");
+            return;
+        }
         try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
         catch { /* no default browser / malformed url */ }
     }

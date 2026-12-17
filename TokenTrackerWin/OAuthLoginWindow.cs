@@ -58,6 +58,12 @@ internal sealed class OAuthLoginWindow
     /// </summary>
     public void Launch(string url, string logCategory = "browser")
     {
+        if (!ExternalUrlPolicy.IsAllowed(url))
+        {
+            Diag.Log(logCategory, "refused to open a non-web sign-in URL");
+            return;
+        }
+
         CloseTracked("superseded by a new sign-in", logCategory);
 
         // Retire any still-pending discovery from the previous flow BEFORE
@@ -299,6 +305,7 @@ internal sealed class OAuthLoginWindow
 
     private static void OpenViaShell(string url)
     {
+        if (!ExternalUrlPolicy.IsAllowed(url)) return;
         try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
         catch { /* no default browser / malformed url */ }
     }

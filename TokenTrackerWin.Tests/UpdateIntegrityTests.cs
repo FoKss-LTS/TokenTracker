@@ -8,8 +8,7 @@ namespace TokenTrackerWin.Tests;
 /// <summary>
 /// The updater executes what it downloads, so these cover the three outcomes the
 /// release flow can produce: a matching digest (install), a mismatching one
-/// (refuse + discard), and no SHA256SUMS entry at all (legacy release, the caller
-/// keeps today's behaviour).
+/// (refuse + discard), and no SHA256SUMS entry at all (the caller refuses too).
 /// </summary>
 public class UpdateIntegrityTests
 {

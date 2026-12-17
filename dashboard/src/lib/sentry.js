@@ -10,8 +10,9 @@ import { isNativeEmbed, isNativeLinuxApp, isNativeWindowsApp } from "./native-br
  * - Disabled in Vite DEV / vitest.
  * - On localhost / native surfaces, consults
  *   /functions/tokentracker-telemetry-pref first (fail-closed), matching
- *   PostHog analytics so TOKENTRACKER_NO_TELEMETRY / DO_NOT_TRACK /
- *   config `"telemetry": false` turn off error reporting too.
+ *   PostHog analytics, so error reporting stays off unless the CLI-side
+ *   telemetry opt-in (TOKENTRACKER_TELEMETRY=1 / config `"telemetry": true`)
+ *   is set.
  * - Errors only — no Session Replay, no tracing sample by default.
  * - beforeSend scrubs common secret patterns and drops empty-stack
  *   Safari/browser fetch abort noise ("Load failed", etc.).

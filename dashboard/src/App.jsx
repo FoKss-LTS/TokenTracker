@@ -424,8 +424,8 @@ export default function App() {
               {showSidebar ? <CommandPalette /> : null}
               {showSidebar && !publicMode ? <WhatsNewNotice publicMode={publicMode} /> : null}
               <LoginModal />
-              <Analytics />
-              <SpeedInsights />
+              {!isLocalMode && <Analytics />}
+              {!isLocalMode && <SpeedInsights />}
             </Suspense>
           </LoginModalProvider>
         </ToastProvider>

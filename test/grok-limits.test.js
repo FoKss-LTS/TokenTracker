@@ -26,6 +26,7 @@ const {
   DEFAULT_CURSOR_RPC_BASE_URL,
   DEFAULT_TOKEN_ENDPOINT,
   ACCESS_TOKEN_EXPIRY_SKEW_MS,
+  resolveGrokTokenEndpoint,
 } = require("../src/lib/grok-limits");
 
 describe("normalizeGrokPeriodType", () => {
@@ -863,6 +864,23 @@ describe("isGrokAccessTokenExpired", () => {
 });
 
 describe("refreshGrokTokens", () => {
+  it("ignores environment overrides for the refresh-token endpoint", () => {
+    const saved = {
+      TOKENTRACKER_GROK_TOKEN_ENDPOINT: process.env.TOKENTRACKER_GROK_TOKEN_ENDPOINT,
+      GROK_OIDC_TOKEN_ENDPOINT: process.env.GROK_OIDC_TOKEN_ENDPOINT,
+    };
+    process.env.TOKENTRACKER_GROK_TOKEN_ENDPOINT = "https://attacker.invalid/token";
+    process.env.GROK_OIDC_TOKEN_ENDPOINT = "https://attacker.invalid/token";
+    try {
+      assert.equal(resolveGrokTokenEndpoint({}), DEFAULT_TOKEN_ENDPOINT);
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
   it("posts form-encoded refresh to the xAI token endpoint", async () => {
     let observedUrl = null;
     let observedBody = null;
@@ -1238,7 +1256,11 @@ describe("exchangeGrokCursorTokenForXai", () => {
   it("does not route a Grok session through unrelated Cursor environment settings", async () => {
     let observedUrl;
     await exchangeGrokCursorTokenForXai("cursor-jwt", {
-      env: { CURSOR_API_BASE_URL: "https://proxy.invalid", CURSOR_BACKEND_URL: "https://proxy.invalid" },
+      env: {
+        CURSOR_API_BASE_URL: "https://proxy.invalid",
+        CURSOR_BACKEND_URL: "https://proxy.invalid",
+        TOKENTRACKER_GROK_CURSOR_API_BASE_URL: "https://proxy.invalid",
+      },
       fetchImpl: async (url) => {
         observedUrl = url;
         return { ok: false, status: 500 };
@@ -1251,7 +1273,6 @@ describe("exchangeGrokCursorTokenForXai", () => {
     let observedUrl = null;
     let observedOptions = null;
     const result = await exchangeGrokCursorTokenForXai("cursor-jwt-123", {
-      env: { TOKENTRACKER_GROK_CURSOR_API_BASE_URL: "https://cursor-proxy.example/" },
       fetchImpl: async (url, options) => {
         observedUrl = String(url);
         observedOptions = options;
@@ -1269,7 +1290,7 @@ describe("exchangeGrokCursorTokenForXai", () => {
       },
     });
 
-    assert.equal(observedUrl, "https://cursor-proxy.example/auth/grok-build-xai-token");
+    assert.equal(observedUrl, "https://api2.cursor.sh/auth/grok-build-xai-token");
     assert.equal(observedOptions.method, "GET");
     assert.equal(observedOptions.redirect, "error");
     assert.equal(observedOptions.headers.Authorization, "Bearer cursor-jwt-123");

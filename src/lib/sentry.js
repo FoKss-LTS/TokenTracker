@@ -5,8 +5,9 @@
  *
  * Privacy contract (keep in sync with docs/PRIVACY.md and dashboard/src/lib/sentry.js):
  * - Off unless TOKENTRACKER_SENTRY_DSN (or SENTRY_DSN) is set.
- * - Honors the same telemetry opt-out as the daily heartbeat
- *   (TOKENTRACKER_NO_TELEMETRY / DO_NOT_TRACK / config.json `"telemetry": false`).
+ * - Needs the same telemetry opt-in as the daily heartbeat
+ *   (TOKENTRACKER_TELEMETRY=1 / config.json `"telemetry": true`), and
+ *   TOKENTRACKER_NO_TELEMETRY / DO_NOT_TRACK still override it.
  * - Fail-closed in the node test runner.
  * - Never intended to carry prompts, code, or provider secrets; beforeSend
  *   scrubs common secret patterns from event payloads.

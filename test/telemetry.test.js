@@ -25,9 +25,9 @@ async function makeTrackerDir() {
   return { home, trackerDir };
 }
 
-// Env WITHOUT the test-runner marker, so maybeSendHeartbeat is exercised for
-// real; individual tests layer opt-out flags on top.
-const BASE_ENV = {};
+// Opted-in env WITHOUT the test-runner marker, so maybeSendHeartbeat is
+// exercised for real; individual tests layer opt-out flags on top.
+const BASE_ENV = { TOKENTRACKER_TELEMETRY: "1" };
 
 function fakeFetch(responses) {
   const calls = [];
@@ -39,14 +39,31 @@ function fakeFetch(responses) {
   return { calls, impl };
 }
 
-test("isTelemetryDisabled honors TOKENTRACKER_NO_TELEMETRY, DO_NOT_TRACK, and config", () => {
-  assert.equal(isTelemetryDisabled({ env: {}, config: {} }), false);
-  assert.equal(isTelemetryDisabled({ env: { TOKENTRACKER_NO_TELEMETRY: "1" }, config: {} }), true);
-  assert.equal(isTelemetryDisabled({ env: { TOKENTRACKER_NO_TELEMETRY: "true" }, config: {} }), true);
-  assert.equal(isTelemetryDisabled({ env: { TOKENTRACKER_NO_TELEMETRY: "0" }, config: {} }), false);
-  assert.equal(isTelemetryDisabled({ env: { DO_NOT_TRACK: "1" }, config: {} }), true);
-  assert.equal(isTelemetryDisabled({ env: {}, config: { telemetry: false } }), true);
+test("isTelemetryDisabled is off by default and only enabled by an explicit opt-in", () => {
+  assert.equal(isTelemetryDisabled({ env: {}, config: {} }), true);
+  assert.equal(isTelemetryDisabled({ env: { TOKENTRACKER_NO_TELEMETRY: "0" }, config: {} }), true);
+  assert.equal(isTelemetryDisabled({ env: { TOKENTRACKER_TELEMETRY: "1" }, config: {} }), false);
+  assert.equal(isTelemetryDisabled({ env: { TOKENTRACKER_TELEMETRY: "true" }, config: {} }), false);
+  assert.equal(isTelemetryDisabled({ env: { TOKENTRACKER_TELEMETRY: "0" }, config: {} }), true);
   assert.equal(isTelemetryDisabled({ env: {}, config: { telemetry: true } }), false);
+});
+
+test("isTelemetryDisabled lets TOKENTRACKER_NO_TELEMETRY, DO_NOT_TRACK, and config false override an opt-in", () => {
+  const optIn = { TOKENTRACKER_TELEMETRY: "1" };
+  assert.equal(isTelemetryDisabled({ env: { ...optIn, TOKENTRACKER_NO_TELEMETRY: "1" }, config: {} }), true);
+  assert.equal(isTelemetryDisabled({ env: { ...optIn, TOKENTRACKER_NO_TELEMETRY: "true" }, config: {} }), true);
+  assert.equal(isTelemetryDisabled({ env: { ...optIn, DO_NOT_TRACK: "1" }, config: {} }), true);
+  assert.equal(isTelemetryDisabled({ env: optIn, config: { telemetry: false } }), true);
+  assert.equal(isTelemetryDisabled({ env: { DO_NOT_TRACK: "1" }, config: { telemetry: true } }), true);
+});
+
+test("maybeSendHeartbeat sends nothing without an opt-in", async () => {
+  const { trackerDir } = await makeTrackerDir();
+  const { calls, impl } = fakeFetch([]);
+  const result = await maybeSendHeartbeat({ trackerDir, fetchImpl: impl, nowMs: Date.now(), env: {} });
+  assert.equal(result.sent, false);
+  assert.equal(result.reason, "opt-out");
+  assert.equal(calls.length, 0);
 });
 
 test("hashMachineId is a one-way 64-hex digest, never the raw id", () => {
@@ -126,7 +143,7 @@ test("maybeSendHeartbeat is a no-op on every opt-out path", async () => {
   const { trackerDir } = await makeTrackerDir();
   const { calls, impl } = fakeFetch([]);
 
-  for (const env of [{ TOKENTRACKER_NO_TELEMETRY: "1" }, { DO_NOT_TRACK: "1" }]) {
+  for (const env of [{ ...BASE_ENV, TOKENTRACKER_NO_TELEMETRY: "1" }, { ...BASE_ENV, DO_NOT_TRACK: "1" }]) {
     const result = await maybeSendHeartbeat({ trackerDir, fetchImpl: impl, nowMs: Date.now(), env });
     assert.equal(result.sent, false);
     assert.equal(result.reason, "opt-out");

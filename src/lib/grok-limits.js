@@ -81,23 +81,19 @@ function resolveGrokHome({ home, env = process.env } = {}) {
   return path.join(home || os.homedir(), ".grok");
 }
 
+// Only the official Grok CLI's own variable is honored: the CLI already sends
+// this login's bearer there, so following it exposes nothing new.
 function resolveGrokBillingBaseUrl(env = process.env) {
   const explicit =
-    typeof env.GROK_CLI_CHAT_PROXY_BASE_URL === "string"
-      ? env.GROK_CLI_CHAT_PROXY_BASE_URL.trim()
-      : typeof env.TOKENTRACKER_GROK_BILLING_BASE_URL === "string"
-        ? env.TOKENTRACKER_GROK_BILLING_BASE_URL.trim()
-        : "";
+    typeof env.GROK_CLI_CHAT_PROXY_BASE_URL === "string" ? env.GROK_CLI_CHAT_PROXY_BASE_URL.trim() : "";
   if (explicit) return explicit.replace(/\/$/, "");
   return DEFAULT_BILLING_BASE_URL;
 }
 
-function resolveGrokCursorRpcBaseUrl(env = process.env) {
-  // A generic Cursor proxy setting must not redirect Grok's session bearer.
-  const explicit = env?.TOKENTRACKER_GROK_CURSOR_API_BASE_URL;
-  return typeof explicit === "string" && explicit.trim()
-    ? explicit.trim().replace(/\/$/, "")
-    : DEFAULT_CURSOR_RPC_BASE_URL;
+// No override: an environment variable must not be able to redirect the Grok
+// Build session bearer to another host.
+function resolveGrokCursorRpcBaseUrl() {
+  return DEFAULT_CURSOR_RPC_BASE_URL;
 }
 
 function grokValNumber(value) {
@@ -360,13 +356,9 @@ function resolveGrokOidcIssuer(entry) {
   return DEFAULT_OIDC_ISSUER;
 }
 
-function resolveGrokTokenEndpoint(entry, env = process.env) {
-  if (typeof env.TOKENTRACKER_GROK_TOKEN_ENDPOINT === "string" && env.TOKENTRACKER_GROK_TOKEN_ENDPOINT.trim()) {
-    return env.TOKENTRACKER_GROK_TOKEN_ENDPOINT.trim();
-  }
-  if (typeof env.GROK_OIDC_TOKEN_ENDPOINT === "string" && env.GROK_OIDC_TOKEN_ENDPOINT.trim()) {
-    return env.GROK_OIDC_TOKEN_ENDPOINT.trim();
-  }
+// No environment override: the refresh token is only ever sent to the issuer
+// recorded in the Grok CLI's own auth.json entry.
+function resolveGrokTokenEndpoint(entry) {
   const issuer = resolveGrokOidcIssuer(entry);
   if (issuer === DEFAULT_OIDC_ISSUER) return DEFAULT_TOKEN_ENDPOINT;
   return `${issuer}/oauth2/token`;
@@ -657,7 +649,7 @@ async function resolveGrokAccessToken({
   const tokens = await refreshGrokTokens({
     refreshToken,
     clientId,
-    tokenEndpoint: resolveGrokTokenEndpoint(loaded.entry, env),
+    tokenEndpoint: resolveGrokTokenEndpoint(loaded.entry),
     fetchImpl,
     timeoutMs,
   });
@@ -974,7 +966,7 @@ async function exchangeGrokCursorTokenForXai(
   const token = typeof cursorAccessToken === "string" ? cursorAccessToken.trim() : "";
   if (!token) return { ok: false };
 
-  const root = (baseUrl || resolveGrokCursorRpcBaseUrl(env)).replace(/\/$/, "");
+  const root = (baseUrl || resolveGrokCursorRpcBaseUrl()).replace(/\/$/, "");
   const url = `${root}/auth/grok-build-xai-token`;
   const normalizedTimeoutMs =
     Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_BILLING_TIMEOUT_MS;
@@ -1142,7 +1134,7 @@ async function fetchGrokCursorBilling(
   accessToken,
   { fetchImpl = fetch, baseUrl, env, timeoutMs = DEFAULT_BILLING_TIMEOUT_MS } = {},
 ) {
-  const root = (baseUrl || resolveGrokCursorRpcBaseUrl(env)).replace(/\/$/, "");
+  const root = (baseUrl || resolveGrokCursorRpcBaseUrl()).replace(/\/$/, "");
   const normalizedTimeoutMs =
     Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_BILLING_TIMEOUT_MS;
   const deadlineMs = Date.now() + normalizedTimeoutMs;

@@ -34,10 +34,29 @@ async function makeQueueDir() {
   return queuePath;
 }
 
-test("telemetry-pref reports enabled by default", async () => {
+test("telemetry-pref reports disabled by default", async () => {
   const queuePath = await makeQueueDir();
   const body = await callTelemetryPref(queuePath);
-  assert.deepEqual(body, { disabled: false });
+  assert.deepEqual(body, { disabled: true });
+});
+
+test("telemetry-pref reflects config.json telemetry:true opt-in", async () => {
+  const queuePath = await makeQueueDir();
+  await fs.promises.writeFile(
+    path.join(path.dirname(queuePath), "config.json"),
+    JSON.stringify({ telemetry: true }),
+  );
+  const saved = { DO_NOT_TRACK: process.env.DO_NOT_TRACK, TOKENTRACKER_NO_TELEMETRY: process.env.TOKENTRACKER_NO_TELEMETRY };
+  delete process.env.DO_NOT_TRACK;
+  delete process.env.TOKENTRACKER_NO_TELEMETRY;
+  try {
+    const body = await callTelemetryPref(queuePath);
+    assert.deepEqual(body, { disabled: false });
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value !== undefined) process.env[key] = value;
+    }
+  }
 });
 
 test("telemetry-pref reflects config.json telemetry:false", async () => {
@@ -67,5 +86,5 @@ test("telemetry-pref survives corrupt config.json", async () => {
   const queuePath = await makeQueueDir();
   await fs.promises.writeFile(path.join(path.dirname(queuePath), "config.json"), "{not json");
   const body = await callTelemetryPref(queuePath);
-  assert.deepEqual(body, { disabled: false });
+  assert.deepEqual(body, { disabled: true });
 });

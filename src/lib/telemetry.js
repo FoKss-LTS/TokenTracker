@@ -7,8 +7,9 @@
  * the payload carries exactly four fields — a one-way sha256 hash of the
  * machine id, the app version, `process.platform`, and the app shell
  * (cli / macos / windows / linux). No token counts, no model names, no usernames,
- * no paths. Opt out with TOKENTRACKER_NO_TELEMETRY=1, the DO_NOT_TRACK
- * standard, or `"telemetry": false` in config.json.
+ * no paths. Off by default: opt in with TOKENTRACKER_TELEMETRY=1 or
+ * `"telemetry": true` in config.json. TOKENTRACKER_NO_TELEMETRY=1 and the
+ * DO_NOT_TRACK standard always win over an opt-in.
  */
 
 const path = require("node:path");
@@ -49,7 +50,9 @@ function isTelemetryDisabled({ env = process.env, config = {} } = {}) {
   if (isTruthyFlag(env?.TOKENTRACKER_NO_TELEMETRY)) return true;
   if (isTruthyFlag(env?.DO_NOT_TRACK)) return true;
   if (config && config.telemetry === false) return true;
-  return false;
+  if (isTruthyFlag(env?.TOKENTRACKER_TELEMETRY)) return false;
+  if (config && config.telemetry === true) return false;
+  return true;
 }
 
 function isTruthyFlag(value) {

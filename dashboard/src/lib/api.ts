@@ -728,7 +728,16 @@ export async function getOutcomes({
     return { available: false, by_model: [], by_tool: [], totals: null };
   }
   const filterParams = buildFilterParams({ source, device });
-  return fetchLocalJson(PATHS.outcomes, { from, to, ...filterParams }, { accessToken });
+  const options: AnyRecord = { accessToken };
+  // Git attribution only refreshes for authenticated local clients; without
+  // the token the endpoint still serves the outcomes recorded so far.
+  if (isLocalhostHost()) {
+    options.headers = {
+      Accept: "application/json",
+      ...(await getLocalApiAuthHeaders().catch(() => ({}))),
+    };
+  }
+  return fetchLocalJson(PATHS.outcomes, { from, to, ...filterParams }, options);
 }
 
 export function getModelTimings({ from, to, timeZone, tzOffsetMinutes, timeWindow, awaitInflight = false }: AnyRecord) {

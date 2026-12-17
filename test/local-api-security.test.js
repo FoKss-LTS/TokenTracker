@@ -77,6 +77,33 @@ async function getLocalAuthToken(handler) {
   return body.token;
 }
 
+test("local-auth token is withheld from cross-site browser requests and foreign origins", async () => {
+  const { createLocalApiHandler } = require("../src/lib/local-api");
+  const handler = createLocalApiHandler({ queuePath: path.join(process.env.HOME, "queue.jsonl") });
+  const url = new URL("http://127.0.0.1:7680/api/local-auth");
+  for (const headers of [
+    { "sec-fetch-site": "cross-site" },
+    { "sec-fetch-site": "same-site" },
+    { origin: "https://untrusted.example.invalid" },
+    { origin: "null" },
+    { referer: "https://untrusted.example.invalid/page" },
+  ]) {
+    const res = createResponse();
+    assert.equal(await handler(createRequest({ headers }), res, url), true);
+    assert.equal(res.statusCode, 403, `expected 403 for ${JSON.stringify(headers)}`);
+    assert.equal(JSON.parse(res.body.toString("utf8")).token, undefined);
+  }
+  for (const headers of [
+    {},
+    { "sec-fetch-site": "same-origin", referer: "http://127.0.0.1:7680/dashboard" },
+    { "sec-fetch-site": "none" },
+  ]) {
+    const res = createResponse();
+    await handler(createRequest({ headers }), res, url);
+    assert.equal(res.statusCode, 200, `expected 200 for ${JSON.stringify(headers)}`);
+  }
+});
+
 test("foreign pages cannot consume the one-time native OAuth callback marker", async () => {
   const { createLocalApiHandler } = require("../src/lib/local-api");
   const handler = createLocalApiHandler({ queuePath: path.join(process.env.HOME, "queue.jsonl") });

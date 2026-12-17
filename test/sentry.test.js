@@ -112,6 +112,9 @@ test("scrubEvent drops console breadcrumbs and truncates long values", () => {
 test("initSentry skips when outbound proxy is blocked", async () => {
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;
+  delete env.DO_NOT_TRACK;
+  delete env.TOKENTRACKER_NO_TELEMETRY;
+  env.TOKENTRACKER_TELEMETRY = "1";
   env.TOKENTRACKER_SENTRY_DSN = "https://examplePublicKey@o0.ingest.sentry.io/0";
   // Stub proxy helpers via require cache after loading module once is hard;
   // instead verify the blocked reason path by monkeypatching the dependency.

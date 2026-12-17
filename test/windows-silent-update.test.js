@@ -92,14 +92,15 @@ test("every Windows tray and settings update entry point requires user confirmat
   assert.match(promptBody, /MessageBox\.Show\(/);
   assert.match(promptBody, /if \(confirm == DialogResult\.Yes\)\s*_ = RunDashboardUpdateNowAsync\(\);/);
 
-  // Only RunDashboardUpdateNowAsync (invoked after Sidebar ConfirmModal or MessageBox confirmation)
-  // triggers DownloadAndInstallAsync.
+  // Only RunDashboardUpdateNowAsync (invoked after the native MessageBox confirmation)
+  // triggers DownloadAndInstallAsync; a dashboard "updateNow" message cannot skip it.
   const runActionStart = tray.indexOf("private void RunDashboardNativeAction(string name)");
   const runUpdateStart = tray.indexOf("private async Task RunDashboardUpdateNowAsync()");
   assert.ok(runActionStart >= 0 && runUpdateStart > runActionStart);
   const runActionBody = tray.slice(runActionStart, runUpdateStart);
   assert.match(runActionBody, /case "checkForUpdates":\s*OnCheckUpdatesClicked\(\);/);
-  assert.match(runActionBody, /case "updateNow":\s*_ = RunDashboardUpdateNowAsync\(\);/);
+  assert.match(runActionBody, /case "updateNow":\s*PromptAndInstallPendingUpdate\(\);/);
+  assert.doesNotMatch(runActionBody, /RunDashboardUpdateNowAsync/);
 
   const pushStart = tray.indexOf("private void PushDashboardNativeSettings()");
   assert.ok(pushStart >= 0);

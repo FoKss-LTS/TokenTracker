@@ -278,20 +278,17 @@ internal sealed class UpdateChecker
     /// It always runs on the FINAL assembled file (<see cref="ResumableDownloader"/>
     /// has already moved <c>.part</c> into place), never on a chunk.
     ///
-    /// Back-compat: releases published before the checksum asset existed carry no
-    /// <c>SHA256SUMS</c>. Refusing to install from them would strand every user on an
-    /// older build, so a release WITHOUT the asset logs a line and installs exactly as
-    /// it does today. A release WITH the asset must produce a matching digest — and if
-    /// the file is there but unreadable/unparsable we fail rather than fall back,
-    /// because that path is retryable and strands nobody. Once no supported release
-    /// predates the asset, the missing-asset branch can be tightened to fail closed.
+    /// A release without the <c>SHA256SUMS</c> asset is refused: the installer is
+    /// unsigned, so the digest is the only check before it runs.
     /// </summary>
     private async Task<bool> VerifySetupIntegrityAsync(string setupPath)
     {
         if (_checksumsUrl is null)
         {
-            Diag.Log("update", $"no {UpdateIntegrity.ChecksumsAssetName} asset on this release — installing unverified (legacy release)");
-            return true;
+            Diag.Log("update", $"no {UpdateIntegrity.ChecksumsAssetName} asset on this release — refusing to install");
+            DiscardDownload(setupPath);
+            IntegrityCheckFailed?.Invoke();
+            return false;
         }
 
         string? expected;

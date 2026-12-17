@@ -8,8 +8,8 @@ public sealed class AutoUpdatePolicyTests
     [Theory]
     [InlineData("false", false)]
     [InlineData("true", true)]
-    [InlineData("\"false\"", true)]
-    [InlineData("null", true)]
+    [InlineData("\"true\"", false)]
+    [InlineData("null", false)]
     public void DeserializedPreferencePreservesValidBooleans(string jsonValue, bool expected)
     {
         var settings = JsonNode.Parse("{\"" + AutoUpdatePolicy.EnabledKey + "\":" + jsonValue + "}")!.AsObject();
@@ -17,9 +17,9 @@ public sealed class AutoUpdatePolicyTests
     }
 
     [Fact]
-    public void MissingPreferenceKeepsAutomaticUpdatesEnabled()
+    public void MissingPreferenceKeepsAutomaticUpdatesDisabled()
     {
-        Assert.True(AutoUpdatePolicy.ResolveEnabled(new JsonObject()));
+        Assert.False(AutoUpdatePolicy.ResolveEnabled(new JsonObject()));
     }
 
     [Fact]
@@ -45,16 +45,16 @@ public sealed class AutoUpdatePolicyTests
     }
 
     [Fact]
-    public void MalformedPreferenceFallsBackToEnabled()
+    public void MalformedPreferenceFallsBackToDisabled()
     {
         var settings = new JsonObject
         {
             // An older build could persist the value as a string; that is not
-            // a user decision, so the default stays enabled.
-            [AutoUpdatePolicy.EnabledKey] = "false",
+            // a user decision, so the default stays disabled.
+            [AutoUpdatePolicy.EnabledKey] = "true",
         };
 
-        Assert.True(AutoUpdatePolicy.ResolveEnabled(settings));
+        Assert.False(AutoUpdatePolicy.ResolveEnabled(settings));
     }
 
     [Theory]

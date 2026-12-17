@@ -19,6 +19,13 @@ function readJsonl(filePath) {
   catch { return []; }
 }
 
+// Repositories come from session history and may carry hostile local config,
+// so the settings that make read-only git commands launch programs are pinned.
+const SAFE_GIT_CONFIG = [
+  "-c", "core.fsmonitor=false",
+  "-c", "log.showSignature=false",
+];
+
 // Async on purpose: this runs inside the local API request path, where a
 // synchronous spawn would freeze every other endpoint for the duration of
 // each git invocation.
@@ -26,7 +33,7 @@ function runGit(cwd, args) {
   return new Promise((resolve) => {
     execFile(
       "git",
-      args,
+      [...SAFE_GIT_CONFIG, ...args],
       { cwd, encoding: "utf8", timeout: 15_000, maxBuffer: 32 * 1024 * 1024 },
       (error, stdout) => resolve(error ? "" : String(stdout).trim()),
     );

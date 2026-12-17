@@ -2623,6 +2623,16 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         json(res, { error: "Method Not Allowed" }, 405);
         return true;
       }
+      // Browsers label requests from other sites; never hand them the token.
+      const fetchSite = String(req.headers?.["sec-fetch-site"] || "").trim().toLowerCase();
+      if (
+        fetchSite === "cross-site"
+        || fetchSite === "same-site"
+        || !hasAllowedLoopbackOrigin(req.headers || {}, { localHosts: getEffectiveLocalHostsSafe() })
+      ) {
+        json(res, { error: "Forbidden" }, 403);
+        return true;
+      }
       res.writeHead(200, {
         "Content-Type": "application/json",
         "Cache-Control": "no-store",
@@ -3469,14 +3479,18 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         computeQualityPerDollar,
       } = require("./outcomes-engine");
       // Refresh the independent metadata-only sidecars before joining. Any
-      // scanner failure degrades to the existing manual outcomes file.
-      try {
-        const { buildSessionAnalytics } = require("./session-analytics");
-        const { buildGitOutcomes } = require("./git-outcomes");
-        const sessions = await buildSessionAnalytics();
-        await buildGitOutcomes(sessions);
-      } catch (error) {
-        console.error("[outcomes] automatic Git attribution failed:", error?.message || error);
+      // scanner failure degrades to the existing manual outcomes file. The
+      // refresh runs git inside project directories, so only an authenticated
+      // local client may trigger it.
+      if (isAuthorizedLocalMutation(req)) {
+        try {
+          const { buildSessionAnalytics } = require("./session-analytics");
+          const { buildGitOutcomes } = require("./git-outcomes");
+          const sessions = await buildSessionAnalytics();
+          await buildGitOutcomes(sessions);
+        } catch (error) {
+          console.error("[outcomes] automatic Git attribution failed:", error?.message || error);
+        }
       }
       const outcomes = readAllOutcomesData();
       if (!outcomes.length) {
@@ -4461,11 +4475,10 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       return true;
     }
 
-    // --- telemetry preference (anonymous analytics opt-out mirror) ---
+    // --- telemetry preference (anonymous analytics opt-in mirror) ---
     // The dashboard's analytics init on localhost / native-app surfaces asks
-    // this before sending anything, so TOKENTRACKER_NO_TELEMETRY /
-    // DO_NOT_TRACK / config.json `"telemetry": false` turn off dashboard
-    // analytics together with the daily heartbeat (src/lib/telemetry.js).
+    // this before sending anything, so dashboard analytics follows the same
+    // opt-in as the daily heartbeat (src/lib/telemetry.js).
     if (p === "/functions/tokentracker-telemetry-pref") {
       const { isTelemetryDisabled } = require("./telemetry");
       let config = {};

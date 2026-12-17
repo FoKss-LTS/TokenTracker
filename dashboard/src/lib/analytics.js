@@ -11,11 +11,10 @@ import { isNativeEmbed, isNativeWindowsApp } from "./native-bridge.js";
  * - pageviews + explicitly captured events only — autocapture and session
  *   recording are off, browser Do-Not-Track is respected;
  * - on localhost / native-app surfaces the local server's
- *   /functions/tokentracker-telemetry-pref is consulted first, so
- *   TOKENTRACKER_NO_TELEMETRY=1 (or DO_NOT_TRACK=1 / config
- *   `"telemetry": false`) disables dashboard analytics together with the
- *   daily heartbeat. If the preference cannot be confirmed, analytics stays
- *   OFF (fail-closed).
+ *   /functions/tokentracker-telemetry-pref is consulted first, so dashboard
+ *   analytics follows the same opt-in as the daily heartbeat
+ *   (TOKENTRACKER_TELEMETRY=1 / config `"telemetry": true`). If the
+ *   preference cannot be confirmed, analytics stays OFF (fail-closed).
  */
 
 // Public project write key (phc_*) — ships in every browser bundle by design
