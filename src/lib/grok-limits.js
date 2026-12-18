@@ -9,9 +9,7 @@ const CURSOR_CLIENT_TYPE = "cli";
 const CURSOR_UNLIMITED_HARD_LIMIT_DOLLARS = 2147483647;
 const DEFAULT_BILLING_TIMEOUT_MS = 15_000;
 const DEFAULT_SETTINGS_TIMEOUT_MS = 2_000;
-const DEFAULT_OIDC_ISSUER = "https://auth.x.ai";
-const DEFAULT_TOKEN_ENDPOINT = "https://auth.x.ai/oauth2/token";
-// Refresh slightly before wall-clock expiry so Limits doesn't race a just-expired JWT.
+// Treat a token as expired slightly early so Limits doesn't race a just-expired JWT.
 const ACCESS_TOKEN_EXPIRY_SKEW_MS = 60_000;
 
 function grokAuthError() {
@@ -349,25 +347,6 @@ function resolveGrokOidcClientId(entry, scopeKey) {
   return null;
 }
 
-function resolveGrokOidcIssuer(entry) {
-  if (entry && typeof entry.oidc_issuer === "string" && entry.oidc_issuer.trim()) {
-    return entry.oidc_issuer.trim().replace(/\/$/, "");
-  }
-  return DEFAULT_OIDC_ISSUER;
-}
-
-// No environment override: the refresh token is only ever sent to the issuer
-// recorded in the Grok CLI's own auth.json entry.
-function resolveGrokTokenEndpoint(entry) {
-  const issuer = resolveGrokOidcIssuer(entry);
-  if (issuer === DEFAULT_OIDC_ISSUER) return DEFAULT_TOKEN_ENDPOINT;
-  return `${issuer}/oauth2/token`;
-}
-
-function grokEntryRefreshToken(entry) {
-  return entry && typeof entry.refresh_token === "string" ? entry.refresh_token.trim() : "";
-}
-
 function grokEntryAccessToken(entry) {
   return entry && typeof entry.key === "string" ? entry.key.trim() : "";
 }
@@ -396,189 +375,21 @@ function isGrokAuthErrorCode(error) {
 }
 
 /**
- * Public xAI OIDC client refresh (auth method "none").
- * Matches Grok Build CLI's refresh against https://auth.x.ai/oauth2/token.
- */
-async function refreshGrokTokens({
-  refreshToken,
-  clientId,
-  tokenEndpoint = DEFAULT_TOKEN_ENDPOINT,
-  fetchImpl = fetch,
-  timeoutMs = DEFAULT_BILLING_TIMEOUT_MS,
-} = {}) {
-  if (typeof refreshToken !== "string" || !refreshToken.trim()) {
-    const err = new Error("Grok refresh skipped: no refresh_token in auth.json");
-    err.code = "NO_REFRESH_TOKEN";
-    throw err;
-  }
-  if (typeof clientId !== "string" || !clientId.trim()) {
-    const err = new Error("Grok refresh skipped: missing oidc_client_id");
-    err.code = "NO_CLIENT_ID";
-    throw err;
-  }
-
-  const body = new URLSearchParams({
-    grant_type: "refresh_token",
-    refresh_token: refreshToken.trim(),
-    client_id: clientId.trim(),
-  });
-
-  // Same abort deadline discipline as fetchGrokBilling — a stalled token
-  // endpoint must not block fetchGrokLimits (and its poller) indefinitely.
-  // The timer stays armed through the body reads below, not just the headers.
-  const normalizedTimeoutMs =
-    Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_BILLING_TIMEOUT_MS;
-  const controller = new AbortController();
-  const timeoutError = new Error("Grok token refresh timed out.");
-  timeoutError.code = "GROK_REFRESH_TIMEOUT";
-  const timer = setTimeout(() => controller.abort(timeoutError), normalizedTimeoutMs);
-
-  try {
-    const res = await fetchImpl(tokenEndpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        Accept: "application/json",
-      },
-      body: body.toString(),
-      redirect: "error",
-      signal: controller.signal,
-    });
-
-    if (res.status === 400 || res.status === 401) {
-      let oauthError = null;
-      try {
-        const payload = await res.json();
-        oauthError =
-          (typeof payload?.error === "string" && payload.error) ||
-          (payload?.error && typeof payload.error === "object" && payload.error.code) ||
-          null;
-      } catch (_error) {
-        // Status remains authoritative.
-      }
-      const err = grokReauthError();
-      err.oauthError = oauthError;
-      err.status = res.status;
-      throw err;
-    }
-
-    if (!res.ok) {
-      const err = new Error(`Grok token refresh failed: HTTP ${res.status}`);
-      err.code = "REFRESH_HTTP_ERROR";
-      err.status = res.status;
-      throw err;
-    }
-
-    let payload;
-    try {
-      payload = await res.json();
-    } catch (parseError) {
-      if (controller.signal.aborted && controller.signal.reason === timeoutError) {
-        throw timeoutError;
-      }
-      const err = new Error("Grok token refresh returned an invalid response (expected JSON)", {
-        cause: parseError,
-      });
-      err.code = "REFRESH_INVALID_RESPONSE";
-      throw err;
-    }
-    const accessToken =
-      typeof payload?.access_token === "string" ? payload.access_token.trim() : "";
-    if (!accessToken) {
-      const err = new Error("Grok token refresh response missing access_token");
-      err.code = "REFRESH_INVALID_RESPONSE";
-      throw err;
-    }
-
-    const nextRefresh =
-      typeof payload?.refresh_token === "string" && payload.refresh_token.trim()
-        ? payload.refresh_token.trim()
-        : refreshToken.trim();
-
-    let expiresAt = null;
-    const expiresIn = Number(payload?.expires_in);
-    if (Number.isFinite(expiresIn) && expiresIn > 0) {
-      expiresAt = new Date(Date.now() + expiresIn * 1000).toISOString();
-    } else if (typeof payload?.expires_at === "string" && payload.expires_at.trim()) {
-      const parsed = Date.parse(payload.expires_at.trim());
-      if (Number.isFinite(parsed)) expiresAt = new Date(parsed).toISOString();
-    }
-
-    return {
-      access_token: accessToken,
-      refresh_token: nextRefresh,
-      expires_at: expiresAt,
-      token_type: typeof payload?.token_type === "string" ? payload.token_type : null,
-    };
-  } catch (error) {
-    if (controller.signal.aborted && controller.signal.reason === timeoutError) {
-      throw timeoutError;
-    }
-    throw error;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function persistGrokRefreshedAuth(authPath, authFile, scopeKey, entry, newTokens) {
-  if (!authPath || !scopeKey || !entry || !newTokens?.access_token) {
-    throw new Error("Grok auth persist requires auth path, scope, entry, and access_token");
-  }
-  const nextEntry = {
-    ...entry,
-    key: newTokens.access_token,
-    refresh_token: newTokens.refresh_token || entry.refresh_token,
-  };
-  if (newTokens.expires_at) {
-    nextEntry.expires_at = newTokens.expires_at;
-  } else {
-    // Unknown new lifetime: drop the stale timestamp, otherwise the next poll
-    // sees an already-expired expires_at next to a fresh key and refreshes
-    // again on every cycle (burning a rotation each time).
-    delete nextEntry.expires_at;
-  }
-  const merged = {
-    ...authFile,
-    [scopeKey]: nextEntry,
-  };
-  const tmp = `${authPath}.tmp.${process.pid}.${Date.now()}`;
-  try {
-    await fs.promises.writeFile(tmp, `${JSON.stringify(merged, null, 2)}\n`, { mode: 0o600 });
-    await fs.promises.rename(tmp, authPath);
-  } catch (error) {
-    // Never leave a tmp file holding fresh tokens behind.
-    await fs.promises.rm(tmp, { force: true }).catch(() => {});
-    throw error;
-  }
-  try {
-    await fs.promises.chmod(authPath, 0o600);
-  } catch (_error) {
-    // Best-effort; some filesystems reject chmod on rename targets.
-  }
-  return { entry: nextEntry, authFile: merged, authPath, scopeKey };
-}
-
-/**
- * Return a usable access token, refreshing via OIDC when expired or forced.
- * Does not throw for missing install; throws GROK_REAUTH_REQUIRED when refresh is rejected.
+ * Return the access token stored in the Grok CLI's auth.json without
+ * refreshing it. Does not throw for a missing install.
  */
 async function resolveGrokAccessToken({
   home,
   env = process.env,
-  fetchImpl = fetch,
-  forceRefresh = false,
   nowMs = Date.now(),
   kind = null,
   onIdentity,
-  timeoutMs,
 } = {}) {
   const loaded = loadGrokAuthEntry({ home, env, nowMs, kind });
   if (!loaded) {
     return {
       accessToken: null,
       configured: false,
-      canRefresh: false,
-      refreshed: false,
     };
   }
 
@@ -589,8 +400,6 @@ async function resolveGrokAccessToken({
       return {
         accessToken: null,
         configured: true,
-        canRefresh: false,
-        refreshed: false,
         kind: loaded.kind,
         loaded,
         error: grokReauthError(),
@@ -599,76 +408,28 @@ async function resolveGrokAccessToken({
     return {
       accessToken,
       configured: true,
-      canRefresh: false,
-      refreshed: false,
       kind: loaded.kind,
       loaded,
     };
   }
 
-  const refreshToken = grokEntryRefreshToken(loaded.entry);
-  const expired = isGrokAccessTokenExpired(loaded.entry.expires_at, nowMs);
-  const canRefresh = Boolean(refreshToken && resolveGrokOidcClientId(loaded.entry, loaded.scopeKey));
-  const needsRefresh = forceRefresh || !accessToken || expired;
-
-  if (!needsRefresh) {
+  // auth.json belongs to the Grok CLI and xAI rotates refresh tokens, so an
+  // expired key is never refreshed here: billing decides (it may 401), and a
+  // missing key asks the user to sign in to Grok again.
+  if (accessToken) {
     return {
       accessToken,
       configured: true,
-      canRefresh,
-      refreshed: false,
       kind: loaded.kind,
       loaded,
     };
   }
-
-  if (!canRefresh) {
-    if (accessToken) {
-      // Stale key still present — let billing decide (may 401).
-      return {
-        accessToken,
-        configured: true,
-        canRefresh: false,
-        refreshed: false,
-        kind: loaded.kind,
-        loaded,
-      };
-    }
-    return {
-      accessToken: null,
-      configured: true,
-      canRefresh: false,
-      refreshed: false,
-      kind: loaded.kind,
-      loaded,
-      error: grokAuthError(),
-    };
-  }
-
-  const clientId = resolveGrokOidcClientId(loaded.entry, loaded.scopeKey);
-  const tokens = await refreshGrokTokens({
-    refreshToken,
-    clientId,
-    tokenEndpoint: resolveGrokTokenEndpoint(loaded.entry),
-    fetchImpl,
-    timeoutMs,
-  });
-  onIdentity?.(grokTokenSubject(tokens.access_token));
-  const persisted = await persistGrokRefreshedAuth(
-    loaded.authPath,
-    loaded.authFile,
-    loaded.scopeKey,
-    loaded.entry,
-    tokens,
-  );
-
   return {
-    accessToken: tokens.access_token,
+    accessToken: null,
     configured: true,
-    canRefresh: true,
-    refreshed: true,
     kind: loaded.kind,
-    loaded: { ...persisted, kind: loaded.kind },
+    loaded,
+    error: grokAuthError(),
   };
 }
 
@@ -1376,17 +1137,15 @@ async function fetchGrokXaiLimits({
     resolved = await resolveGrokAccessToken({
       home,
       env,
-      fetchImpl,
       nowMs: effectiveNowMs,
       kind: "xai_oidc",
       onIdentity: trackIdentity,
-      timeoutMs: remainingBudgetMs(),
     });
   } catch (error) {
     return {
       configured: true,
       error: error?.message || "Unknown error",
-      // A rejected refresh is actionable (re-login) and must not be hidden
+      // An auth error is actionable (re-login) and must not be hidden
       // behind the stale disk-cache fallback. Internal marker — stripped
       // before the payload is served.
       ...(isGrokAuthErrorCode(error) ? { auth_error: true } : {}),
@@ -1407,44 +1166,12 @@ async function fetchGrokXaiLimits({
   }
 
   try {
-    let accessToken = resolved.accessToken;
-    let body;
-    try {
-      body = await fetchGrokBilling(resolved.accessToken, {
-        fetchImpl,
-        env,
-        timeoutMs: remainingBudgetMs(),
-      });
-    } catch (error) {
-      // Access token rejected — refresh once when a refresh_token is available.
-      if (
-        error?.code === "GROK_AUTH_REQUIRED" &&
-        resolved.canRefresh &&
-        !resolved.refreshed
-      ) {
-        const retry = await resolveGrokAccessToken({
-          home,
-          env,
-          fetchImpl,
-          forceRefresh: true,
-          nowMs: effectiveNowMs,
-          kind: "xai_oidc",
-          onIdentity: trackIdentity,
-          timeoutMs: remainingBudgetMs(),
-        });
-        if (!retry.accessToken) {
-          throw retry.error || grokReauthError();
-        }
-        accessToken = retry.accessToken;
-        body = await fetchGrokBilling(retry.accessToken, {
-          fetchImpl,
-          env,
-          timeoutMs: remainingBudgetMs(),
-        });
-      } else {
-        throw error;
-      }
-    }
+    const accessToken = resolved.accessToken;
+    const body = await fetchGrokBilling(accessToken, {
+      fetchImpl,
+      env,
+      timeoutMs: remainingBudgetMs(),
+    });
     const limits = normalizeGrokBillingResponse(body);
     if (!limits.plan_label) {
       const settingsBudgetMs = optionalLookupBudget(effectiveDeadlineMs);
@@ -1467,7 +1194,9 @@ async function fetchGrokXaiLimits({
       // CodeQL js/insufficient-password-hash precedent).
       cache_identity: legacyCacheIdentity,
     };
-  } catch (error) {
+  } catch (caught) {
+    // A rejected stored key means the Grok CLI has to sign in again.
+    const error = caught?.code === "GROK_AUTH_REQUIRED" ? grokReauthError() : caught;
     return {
       configured: true,
       error: error?.message || "Unknown error",
@@ -1610,7 +1339,6 @@ module.exports = {
   resolveGrokBillingBaseUrl,
   resolveGrokCursorRpcBaseUrl,
   DEFAULT_CURSOR_RPC_BASE_URL,
-  DEFAULT_TOKEN_ENDPOINT,
   ACCESS_TOKEN_EXPIRY_SKEW_MS,
   isGrokInstalled,
   loadGrokAuthCandidates,
@@ -1619,10 +1347,6 @@ module.exports = {
   isGrokAccessTokenExpired,
   grokTokenSubject,
   resolveGrokOidcClientId,
-  resolveGrokOidcIssuer,
-  resolveGrokTokenEndpoint,
-  refreshGrokTokens,
-  persistGrokRefreshedAuth,
   resolveGrokAccessToken,
   normalizeGrokPeriodType,
   inferGrokPeriodTypeFromDates,

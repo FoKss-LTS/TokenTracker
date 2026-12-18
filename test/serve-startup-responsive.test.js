@@ -8,9 +8,12 @@ const { spawn } = require("node:child_process");
 const { once } = require("node:events");
 const { test } = require("node:test");
 
-async function get(port, pathname) {
+const LOCAL_AUTH_TOKEN = "startup0".repeat(5);
+
+async function get(port, pathname, { auth = true } = {}) {
+  const headers = auth ? { Cookie: `tokentracker_local_auth=${LOCAL_AUTH_TOKEN}` } : {};
   return new Promise((resolve, reject) => {
-    const request = http.get({ host: "127.0.0.1", port, path: pathname, timeout: 3000 }, (response) => {
+    const request = http.get({ host: "127.0.0.1", port, path: pathname, headers, timeout: 3000 }, (response) => {
       let body = "";
       response.on("data", (chunk) => { body += chunk; });
       response.on("end", () => resolve({ status: response.statusCode, body }));
@@ -38,7 +41,14 @@ for (const firstRun of [true, false]) {
     const port = probe.address().port;
     await new Promise((resolve) => probe.close(resolve));
     const child = spawn(process.execPath, [path.join(__dirname, "fixtures", "serve-slow-startup.cjs"), String(port)], {
-      env: { ...process.env, HOME: home, USERPROFILE: home, TOKENTRACKER_APP_SHELL: "", TOKENTRACKER_NO_TELEMETRY: "1" },
+      env: {
+        ...process.env,
+        HOME: home,
+        USERPROFILE: home,
+        TOKENTRACKER_APP_SHELL: "",
+        TOKENTRACKER_NO_TELEMETRY: "1",
+        TOKENTRACKER_LOCAL_AUTH_TOKEN: LOCAL_AUTH_TOKEN,
+      },
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     });
     t.after(async () => {
@@ -66,6 +76,7 @@ for (const firstRun of [true, false]) {
     const health = await get(port, "/api/local-auth");
     assert.equal(health.status, 200);
     assert.equal(JSON.parse(health.body).serverVersion, require("../package.json").version);
+    assert.equal((await get(port, "/", { auth: false })).status, 401);
     const page = await get(port, "/");
     assert.equal(page.status, 200);
     assert.match(page.body, /<html/i);

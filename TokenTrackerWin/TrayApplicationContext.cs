@@ -78,6 +78,10 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private Font? _menuFont;
     private Font? _summaryFont;
 
+    // Releases are published from the upstream repository, so installing one
+    // would replace this build's changes. The in-app updater stays off: no
+    // release checks, no tray item and no dashboard update controls.
+    private static readonly bool UpdatesSupported = false;
     private readonly UpdateChecker _updateChecker = new();
     private UpdateStrings _updateStrings = UpdateStrings.For(NativeLocalization.CurrentResolvedLocale);
     private bool _updateBalloonShown;
@@ -208,7 +212,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _menu.Items.Add(CreateSeparator());
         _menu.Items.Add(_startupItem);
         _menu.Items.Add(_silentItem);
-        _menu.Items.Add(_checkUpdatesItem);
+        if (UpdatesSupported) _menu.Items.Add(_checkUpdatesItem);
         _menu.Items.Add(_starItem);
         _menu.Items.Add(CreateSeparator());
         _menu.Items.Add(_quitItem);
@@ -278,9 +282,12 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 _updateStrings.IntegrityErrorMessage, ToolTipIcon.Warning);
             PushDashboardNativeSettings();
         });
-        _ = Task.Run(() => _updateChecker.CheckAsync(silent: true));
-        _updateCheckTimer.Tick += (_, _) => _ = Task.Run(() => _updateChecker.CheckAsync(silent: true));
-        _updateCheckTimer.Start();
+        if (UpdatesSupported)
+        {
+            _ = Task.Run(() => _updateChecker.CheckAsync(silent: true));
+            _updateCheckTimer.Tick += (_, _) => _ = Task.Run(() => _updateChecker.CheckAsync(silent: true));
+            _updateCheckTimer.Start();
+        }
 
         // A stored preference (user toggled the pet at least once) always wins;
         // only first launches fall back to the show-on-manual-run default.
@@ -795,9 +802,10 @@ internal sealed class TrayApplicationContext : ApplicationContext
         {
             platform = "windows",
             appearance = NativeTheme.Appearance,
-            autoUpdateEnabled = _updateChecker.AutoUpdateEnabled,
+            updatesSupported = UpdatesSupported,
+            autoUpdateEnabled = UpdatesSupported && _updateChecker.AutoUpdateEnabled,
             openAfterUpdate = _updateChecker.OpenAfterUpdateEnabled,
-            openAfterUpdateSupported = true,
+            openAfterUpdateSupported = UpdatesSupported,
             launchAtLogin = LaunchAtStartup.IsEnabled,
             // Startup can still be toggled from the tray menu; keep the
             // macOS-specific settings row out of the Windows page.
@@ -834,7 +842,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 _menu.Invalidate();
                 _petMenu.Invalidate();
                 break;
-            case "autoUpdateEnabled" when value is bool enabled:
+            case "autoUpdateEnabled" when value is bool enabled && UpdatesSupported:
                 _updateChecker.AutoUpdateEnabled = enabled;
                 break;
             case "openAfterUpdate" when value is bool openAfterUpdate:
@@ -965,6 +973,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     /// </summary>
     private void OnCheckUpdatesClicked()
     {
+        if (!UpdatesSupported) return;
         switch (_updateChecker.State)
         {
             case UpdateChecker.UpdateState.UpdateAvailable:
@@ -979,7 +988,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     private void PromptAndInstallPendingUpdate()
     {
-        if (_confirmingUpdate || _updateChecker.State != UpdateChecker.UpdateState.UpdateAvailable)
+        if (!UpdatesSupported || _confirmingUpdate
+            || _updateChecker.State != UpdateChecker.UpdateState.UpdateAvailable)
             return;
 
         _confirmingUpdate = true;

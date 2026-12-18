@@ -12,6 +12,8 @@ const REPO_ROOT = path.resolve(__dirname, "..");
 const TRACKER_BIN = path.join(REPO_ROOT, "bin", "tracker.js");
 const DASHBOARD_DIST_INDEX = path.join(REPO_ROOT, "dashboard", "dist", "index.html");
 const CHROME_BIN = process.env.CHROME_PATH || "/usr/bin/google-chrome";
+const E2E_LOCAL_AUTH_TOKEN = "e2e0".repeat(10);
+const E2E_AUTH_COOKIE = `tokentracker_local_auth=${E2E_LOCAL_AUTH_TOKEN}`;
 
 function closeServer(server) {
   return new Promise((resolve) => {
@@ -165,8 +167,10 @@ async function startIsolatedServe(t, { extraArgs = [], upstreamBase = null } = {
     LOCALAPPDATA: path.join(home, "AppData", "Local"),
     TOKENTRACKER_SKIP_LOCAL_RUNTIME_COPY: "1",
     TOKENTRACKER_PROXY_ENV_APPLIED: "1",
+    TOKENTRACKER_LOCAL_AUTH_TOKEN: E2E_LOCAL_AUTH_TOKEN,
   };
   delete env.TOKENTRACKER_LOCAL_HOSTS;
+  delete env.TOKENTRACKER_APP_SHELL;
 
   child = cp.spawn(
     process.execPath,
@@ -240,7 +244,7 @@ async function startLoopbackProxy(t, targetPort) {
   return proxy.address().port;
 }
 
-function proxyRequest(proxyPort, { method = "GET", path: reqPath = "/", headers = {}, body = null } = {}) {
+function proxyRequest(proxyPort, { method = "GET", path: reqPath = "/", headers = {}, body = null, auth = true } = {}) {
   return new Promise((resolve, reject) => {
     const req = http.request(
       {
@@ -248,7 +252,7 @@ function proxyRequest(proxyPort, { method = "GET", path: reqPath = "/", headers 
         port: proxyPort,
         path: reqPath,
         method,
-        headers,
+        headers: auth ? { Cookie: E2E_AUTH_COOKIE, ...headers } : headers,
       },
       (res) => {
         const chunks = [];
@@ -633,7 +637,9 @@ test("e2e: built frontend bundle renders local usage dashboard (not landing/logi
   }
 
   for (const hostname of ["tokentracker.localhost", "tokentracker.local"]) {
-    const snap = await renderPageWithHeadlessChrome(`http://${hostname}:${proxyPort}/`);
+    const snap = await renderPageWithHeadlessChrome(
+      `http://${hostname}:${proxyPort}/__tokentracker/auth?token=${E2E_LOCAL_AUTH_TOKEN}`,
+    );
     assert.equal(snap.hostname, hostname);
     assert.equal(snap.pathname, "/", `expected / without redirect to /login for ${hostname}`);
     assert.match(snap.text, /TOTAL TOKENS/, `expected local usage dashboard on ${hostname}`);
@@ -648,4 +654,76 @@ test("e2e: built frontend bundle renders local usage dashboard (not landing/logi
   // Negative browser check: unconfigured tokentracker.lan returns 403 untrusted_host
   const rejectedSnap = await renderPageWithHeadlessChrome(`http://tokentracker.lan:${proxyPort}/`);
   assert.match(rejectedSnap.text, /untrusted_host/);
+});
+
+test("e2e: every local API route and dashboard page requires the access key", async (t) => {
+  const srv = await startIsolatedServe(t);
+  const base = `http://127.0.0.1:${srv.port}`;
+  const loopback = { Host: `127.0.0.1:${srv.port}`, Origin: base };
+
+  for (const reqPath of [
+    "/functions/tokentracker-usage-summary",
+    "/functions/tokentracker-usage-limits",
+    "/functions/tokentracker-skills?mode=installed",
+    "/api/local-usage",
+    "/api/auth/sessions/current",
+    "/",
+    "/dashboard",
+    "/quota.html",
+  ]) {
+    const res = await proxyRequest(srv.port, { path: reqPath, headers: { ...loopback, Accept: "text/html" }, auth: false });
+    assert.equal(res.status, 401, `expected 401 without the key for ${reqPath}`);
+  }
+
+  const wrongKey = await proxyRequest(srv.port, {
+    path: "/functions/tokentracker-usage-summary",
+    headers: { ...loopback, "X-TokenTracker-Local-Auth": "f".repeat(40) },
+    auth: false,
+  });
+  assert.equal(wrongKey.status, 401);
+
+  // The version probe stays public but never reveals the key.
+  const probe = await proxyRequest(srv.port, { path: "/api/local-auth", headers: loopback, auth: false });
+  assert.equal(probe.status, 200);
+  assert.equal(JSON.parse(probe.body).token, undefined);
+
+  const withHeader = await proxyRequest(srv.port, {
+    path: "/functions/tokentracker-usage-summary",
+    headers: { ...loopback, "X-TokenTracker-Local-Auth": E2E_LOCAL_AUTH_TOKEN },
+    auth: false,
+  });
+  assert.notEqual(withHeader.status, 401);
+
+  const badBootstrap = await proxyRequest(srv.port, {
+    path: `/__tokentracker/auth?token=${"f".repeat(40)}`,
+    headers: loopback,
+    auth: false,
+  });
+  assert.equal(badBootstrap.status, 401);
+  assert.equal(badBootstrap.headers["set-cookie"], undefined);
+
+  const bootstrap = await proxyRequest(srv.port, {
+    path: `/__tokentracker/auth?token=${E2E_LOCAL_AUTH_TOKEN}&next=${encodeURIComponent("//evil.example/")}`,
+    headers: loopback,
+    auth: false,
+  });
+  assert.equal(bootstrap.status, 302);
+  assert.equal(bootstrap.headers.location, "/");
+  const cookie = String(bootstrap.headers["set-cookie"] || "");
+  assert.match(cookie, new RegExp(`^${E2E_AUTH_COOKIE};`));
+  assert.match(cookie, /HttpOnly/);
+
+  const page = await proxyRequest(srv.port, {
+    path: "/",
+    headers: { ...loopback, Accept: "text/html", Cookie: E2E_AUTH_COOKIE },
+    auth: false,
+  });
+  assert.equal(page.status, 200);
+
+  const callback = await proxyRequest(srv.port, {
+    path: "/auth/callback?insforge_code=abc",
+    headers: { ...loopback, Accept: "text/html" },
+    auth: false,
+  });
+  assert.equal(callback.status, 200);
 });

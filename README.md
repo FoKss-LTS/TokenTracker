@@ -84,13 +84,15 @@ This project is tested with BrowserStack.
 npx tokentracker-cli
 ```
 
-That's it. First run installs hooks, syncs your data, and opens the dashboard at `http://localhost:7680`.
+That's it. First run syncs your data and opens the dashboard through a one-time access link (`http://127.0.0.1:7680/__tokentracker/auth?token=...`). The server refuses requests without that key; see [the privacy policy](docs/PRIVACY.md#34-the-local-dashboard-server).
+
+> **This fork** writes nothing into your AI tools' config unless you run `tokentracker init --hooks`, never rewrites their login files, sends no GitHub token or hostname, has skill downloads and the Windows updater turned off, and keeps telemetry off unless you opt in. Details: [Changes in this fork](docs/PRIVACY.md#changes-in-this-fork).
 
 **What you get in 30 seconds:**
-- 📊 A local dashboard at `localhost:7680` with usage trends, model breakdown, cost analysis
-- 🔌 Auto-detected hooks for every supported AI tool you have installed
+- 📊 A local dashboard with usage trends, model breakdown, cost analysis
+- 🔌 *Optional:* hooks for faster sync (`tokentracker init --hooks`)
 - 🏠 Local-first — parses logs on your machine; no account or API keys required
-- 🧩 *Optional:* a Skills tab that browses 250+ public skills and syncs them across Claude · Codex · Grok · Antigravity · Gemini · OpenCode · Hermes
+- 🧩 A Skills tab that syncs the skills already on disk across Claude · Codex · Grok · Antigravity · Gemini · OpenCode · Hermes
 
 > **Want a native desktop app?**
 > - **macOS** — [Download `TokenTrackerBar.dmg`](https://github.com/xiufengsun/TokenTracker/releases/latest/download/TokenTrackerBar.dmg) → drag to Applications. Menu bar status icon, desktop widgets, and the dashboard in a WKWebView.
@@ -153,7 +155,7 @@ An Arch `PKGBUILD` for a local pacman install lives in `TokenTrackerLinux/packag
 
 - 🔌 **49 AI tools out of the box** — Claude Code, Codex CLI, AStudio, Cursor, Gemini CLI, Antigravity, Kiro, OpenCode, OpenSquilla, OpenClaw, Every Code, Hermes Agent, GitHub Copilot, Kimi Code, CodeBuddy, WorkBuddy, WorkBuddy AI, Grok Build, oh-my-pi, OmO, pi, free-pi, Dots, Prime Agent, Craft Agents, Reasonix, Muse Code, Kilo CLI, Kilo Code, Roo Code, Zed Agent, Goose, Droid, Mimo Code, DuMate, ZCode, Qoder, AnythingLLM Desktop, Claude Science, DeepSeek Harness, TRAE Work CN, LM Studio, Unsloth Studio, Devin CLI, Cline, MiniMax Code, Command Code, DeepAI Code, TRAE
 - 🏠 **Local-first** — Runs on your machine. Parses logs locally with no account or API keys needed.
-- 🚀 **Zero config** — Hooks auto-install on first run. From zero to dashboard in 30 seconds.
+- 🚀 **Zero config** — Reads the logs your tools already write. From zero to dashboard in 30 seconds; add hooks later with `tokentracker init --hooks` if you want faster sync.
 - 📊 **Beautiful dashboard** — Usage trends, cost breakdowns by model, GitHub-style activity heatmap, project attribution
 - 🖥️ **Native desktop app** — macOS menu bar (+ widgets) and Windows system tray, each with an embedded server and the dashboard in a native webview
 - 🐾 **Desktop pet** — A pixel companion powered by real coding activity: it works when you work, celebrates streaks, and sleeps when you rest
@@ -165,7 +167,7 @@ An Arch `PKGBUILD` for a local pacman install lives in `TokenTrackerLinux/packag
 - 💰 **Cost engine** — 2,200+ models priced via [LiteLLM](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json) (auto-refreshed daily) + curated overrides for niche tools (Kiro, Cursor Composer, Kimi, CodeBuddy hy3); 24h disk cache + bundled offline snapshot mean accurate USD without an internet connection. Models without published vendor pricing (e.g. Tencent hy3-preview) are tracked by tokens but show $0 cost until the vendor publishes a rate.
 - 🌐 **Optional leaderboard** — Compare with developers worldwide; drag-to-reorder columns to focus on the providers you care about (opt-in, sign in to participate)
 - 🔄 **Cross-device account view** — Optional cloud sync merges usage across your machines (laptop, desktop, server) into one view. Off by default; local tracking stays independent.
-- 🧩 **Optional Skills tab** — browse 250+ public skills from `anthropics/skills`, `ComposioHQ/awesome-claude-skills`, `skills.sh` and any GitHub repo you add; sync them across Claude / Codex / Grok / Antigravity / Gemini / OpenCode / Hermes with named targets and one-click Undo
+- 🧩 **Optional Skills tab** — sync the skills already on disk across Claude / Codex / Grok / Antigravity / Gemini / OpenCode / Hermes with named targets and one-click Undo. Remote catalog browsing and downloads are turned off in this fork
 - 🔒 **Privacy-first** — Local usage metrics only (token counts, timestamps, and model names). Prompts, completions, and code never leave your machine.
 
 ---
@@ -208,7 +210,7 @@ An Arch `PKGBUILD` for a local pacman install lives in `TokenTrackerLinux/packag
 <tr>
 <td colspan="2">
 
-**Skills Manager** — browse 250+ public skills from GitHub & `skills.sh`, install once, sync to Claude / Codex / AStudio / Grok / Antigravity / Gemini / OpenCode / Hermes. Per-target toggles, one-click Undo, no manual file copying.
+**Skills Manager** — sync the skills you already have to Claude / Codex / AStudio / Grok / Antigravity / Gemini / OpenCode / Hermes. Per-target toggles, one-click Undo, no manual file copying. (Upstream also browses and installs public skills from GitHub and `skills.sh`; that is turned off in this fork.)
 
 <img src="https://raw.githubusercontent.com/xiufengsun/tokentracker/main/docs/screenshots/skills.png" alt="Skills Manager" />
 
@@ -281,7 +283,7 @@ An Arch `PKGBUILD` for a local pacman install lives in `TokenTrackerLinux/packag
 | **LM Studio** | ✅ Auto | Passive recursive reader for `~/.lmstudio/server-logs/**/*.log`; reads only final-response IDs, models, timestamps, and scalar `usage` counters from Chat Completions and Responses API records. Mirrored response IDs are deduplicated; prompt and response bodies are never retained. These developer-server records cover local inference and LM Link at zero marginal API cost, not Bionic Secure Cloud billing. |
 | **Unsloth Studio** | ✅ Auto | Passive SQLite reader for `$UNSLOTH_STUDIO_HOME/studio.db` (default `~/.unsloth/studio/studio.db`). Reads scalar `contextUsage` metadata and content-free `api_usage_events` only; prompts, replies, attachments, API subjects, credentials, and training metrics are excluded. Local routes stay zero-cost, while known paid provider routes use the model that actually answered for estimated token cost. |
 | **Ollama** | ⚙️ Opt-in | Ollama keeps no token history, so `tokentracker ollama-proxy enable` puts a transparent proxy on `:11434` (Ollama moves to `127.0.0.1:11435`, or keeps `*:11434` when exposed to the network — the proxy then binds the specific loopback/LAN addresses). Native, OpenAI- and Anthropic-compatible endpoints are counted; only model + token counts are written to `ollama-usage.jsonl`, never prompts or responses. Zero cost. |
-| **MLX-LM** | ✅ Auto | `init` adds a tiny Python import hook (`.pth`) to each environment that ships `mlx_lm` (uv tools, pipx, Homebrew, `TOKENTRACKER_MLX_SITE_PACKAGES`). It wraps `load`, `stream_generate` and the server responses to record model + token counts only (`mlx-usage.jsonl`). Zero cost; `uninstall` removes it. |
+| **MLX-LM** | ✅ Auto | `init --hooks` adds a tiny Python import hook (`.pth`) to each environment that ships `mlx_lm` (uv tools, pipx, Homebrew, `TOKENTRACKER_MLX_SITE_PACKAGES`). It wraps `load`, `stream_generate` and the server responses to record model + token counts only (`mlx-usage.jsonl`). Zero cost; `uninstall` removes it. |
 | **AnythingLLM Desktop** | ✅ Auto | Passive SQLite reader (`anythingllm-desktop/storage/anythingllm.db`; reads per-message token metrics only, never prompts or responses) |
 | **Devin CLI** (Cognition) | ✅ Auto | Passive SQLite reader (`$XDG_DATA_HOME/devin/cli/sessions.db`, default `~/.local/share/devin/cli/sessions.db`; reads per-request usage metrics deduplicated by `request_id` — replay/fork/compaction copies never double-count — using the recorded generation model, never prompts, responses, or `cogs_json`). Devin models (`swe-2`, `swe-2-high`, `compactor`) currently have no pricing data, so their token counts are reported but excluded from dollar estimates — a $0 figure does not mean free usage. No native Windows data dir is known; a WSL install is read via `\\wsl$`. |
 | **Cline** (CLI v3 / desktop app) | ✅ Auto | Passive reader (`~/.cline/data/sessions/<id>/*.messages.json`). Per-turn `metrics` are usage deltas where `inputTokens` already includes cache read+write and `outputTokens` already includes reasoning, so the cached prefix is subtracted and reasoning is never billed twice; Cline's own per-call `cost` is trusted when reported. `cline-free/*` and `cline-pass/*` gateway models are priced at $0. The VS Code extension's globalStorage layout is not read. Path overrides: `TOKENTRACKER_CLINE_SESSIONS_DIR`, `TOKENTRACKER_CLINE_DATA_DIR`, `TOKENTRACKER_CLINE_HOME`, `CLINE_SESSION_DATA_DIR`, `CLINE_DATA_DIR`, or `CLINE_DIR` |
@@ -294,7 +296,7 @@ An Arch `PKGBUILD` for a local pacman install lives in `TokenTrackerLinux/packag
 | **TRAE Work CN** | ✅ Auto | **Requires an explicit opt-in: set `TOKENTRACKER_TRAE_CN_USAGE=1`.** Reading usage transmits the locally stored sign-in authorization to TRAE's internal API, so nothing is sent until you turn it on. Once opted in: during eligible non-background sync when local TRAE Work CN auth exists, reads session-token usage from the locally signed-in macOS / Windows app; its internal API may change |
 | **Doubao** (豆包 desktop) | ✅ Limits only | Reuses the Doubao desktop app's local login: decrypts its Chromium cookie store (`~/Library/Application Support/Doubao/**/Cookies`, unlocked via the `Doubao Safe Storage` keychain item — macOS asks once to authorize) and calls Doubao's own subscription-quota endpoints. Reports the 5-hour / 7-day / plan-month credit windows. Doubao exposes no token-level accounting anywhere, so this provider contributes no token usage. Override with `DOUBAO_COOKIE` (manual cookie, takes precedence) or `DOUBAO_HOME` (data dir). See [Doubao limits](docs/doubao-limits.md) |
 
-> **Do I need to install any plugin or hook manually?** No. `tokentracker` (or `tokentracker init`) handles everything on first run:
+> **Do I need to install any plugin or hook manually?** No. In this fork nothing is written into your tools until you run `tokentracker init --hooks`; until then usage is read from the logs at each sync. With `--hooks`:
 > - **Hook-based** tools (Claude Code, Codex, AStudio, Gemini, Every Code, **CodeBuddy**, **WorkBuddy**, **Grok Build**) — we write a SessionEnd hook or TOML notify entry into the tool's own config.
 > - **Plugin-based** tools (OpenCode, **OpenClaw**) — plugins ship inside the npm package. OpenClaw's session plugin lives at `~/.tokentracker/tracker/openclaw-plugin/openclaw-session-sync/`; we link and enable it via OpenClaw's own CLI, then set `hooks.allowConversationAccess=true` so OpenClaw permits the session-finished event that triggers sync. No download, no drag-and-drop.
 > - **oh-my-pi** — passive session scan is always the billing/token source of truth (`~/.omp/agent/sessions/**/*.jsonl`). When OMP is detected, `tokentracker init` also writes a managed notify extension to `~/.omp/agent/extensions/tokentracker-notify.ts` so turns can trigger near-real-time sync. That file is owned only when it carries TokenTracker's managed marker: a same-named user-authored extension is never overwritten or deleted. `tokentracker uninstall` removes the extension only while it is still managed.
@@ -366,7 +368,7 @@ TokenTracker processes your usage data locally. It never collects or uploads pro
 | **No code or prompt collection** | TokenTracker parses local log files for token counts and timestamps. Prompts, completions, code, and conversation bodies are never saved or uploaded. |
 | **Local-first by default** | Usage tracking runs entirely on your machine. No account, login, or API keys required. Cloud sync and the public leaderboard are strictly opt-in. |
 | **Auditable** | Open source. Check [`src/lib/rollout.js`](src/lib/rollout.js) — only numbers, timestamps, and model names are extracted. |
-| **Transparent network activity** | Fully documented in the [Privacy Policy](docs/PRIVACY.md). Default requests are limited to direct provider quota checks (using credentials already on your machine), GitHub star counts, update checks, pricing data refreshes (`raw.githubusercontent.com`), and, only after opting in with `TOKENTRACKER_TELEMETRY=1` (off by default in this fork), anonymous telemetry (daily heartbeat + PostHog pageviews, plus optional Sentry error reports when a DSN is configured). Telemetry never includes tokens, models, prompts, or code. |
+| **Transparent network activity** | Fully documented in the [Privacy Policy](docs/PRIVACY.md). Default requests are limited to direct provider quota checks (using credentials already on your machine), anonymous GitHub star counts, macOS update checks on click, pricing data refreshes (`raw.githubusercontent.com`), and, only after opting in with `TOKENTRACKER_TELEMETRY=1` (off by default in this fork), anonymous telemetry (daily heartbeat + PostHog pageviews, plus optional Sentry error reports when a DSN is configured). Telemetry never includes tokens, models, prompts, or code. |
 
 ---
 

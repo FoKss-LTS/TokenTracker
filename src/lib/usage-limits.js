@@ -14,11 +14,7 @@ const {
   readCodexAccessToken,
   readCodexAuthBundle,
 } = require("./subscriptions");
-const {
-  isTokenStale,
-  refreshCodexTokens,
-  persistRefreshedAuth,
-} = require("./codex-token-refresh");
+const { parseJwtExpirationMs } = require("./codex-token-refresh");
 const {
   isCursorInstalled,
   extractCursorAuth,
@@ -2038,12 +2034,6 @@ function loadKimiCredentials({ home, env, profile = resolveKimiProfile({ home, e
   }
 }
 
-function saveKimiCredentials(creds, { home, env, profile = resolveKimiProfile({ home, env }) } = {}) {
-  const { credsPath } = profile;
-  fs.mkdirSync(path.dirname(credsPath), { recursive: true });
-  fs.writeFileSync(credsPath, JSON.stringify(creds, null, 2), { mode: 0o600 });
-}
-
 function kimiNumber(value) {
   if (value === null || value === undefined || value === "") return null;
   const n = Number(value);
@@ -2093,53 +2083,10 @@ function kimiCredentialsExpired(creds, nowMs = Date.now()) {
   return expiresAt * 1000 <= nowMs + 30_000;
 }
 
-async function refreshKimiAccessToken({ refreshToken, profile, fetchImpl = fetch } = {}) {
-  if (typeof refreshToken !== "string" || !refreshToken.trim()) {
-    const error = new Error("Not logged in to Kimi. Run 'kimi' in Terminal to authenticate.");
-    error.code = "AUTH_EXPIRED";
-    throw error;
-  }
-
-  const body = new URLSearchParams({
-    client_id: "17e5f671-d194-4dfb-9706-5516cb48c098",
-    grant_type: "refresh_token",
-    refresh_token: refreshToken,
-  });
-
-  const res = await fetchImpl(`${profile.oauthHost}/api/oauth/token`, {
-    method: "POST",
-    redirect: "error",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-      "X-Msh-Platform": "kimi_cli",
-    },
-    body,
-  });
-  if (res.status === 401 || res.status === 403) {
-    const error = new Error("Not logged in to Kimi. Run 'kimi' in Terminal to authenticate.");
-    error.code = "AUTH_EXPIRED";
-    throw error;
-  }
-  if (!res.ok) {
-    throw new Error(`Kimi token refresh failed (HTTP ${res.status})`);
-  }
-
-  const json = await res.json();
-  if (!json?.access_token) {
-    throw new Error("Could not parse Kimi token refresh response");
-  }
-
-  const expiresIn = Number(json.expires_in);
-  const next = {
-    access_token: String(json.access_token),
-    refresh_token: String(json.refresh_token || refreshToken),
-    expires_at: Date.now() / 1000 + (Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn : 900),
-    scope: String(json.scope || "kimi-code"),
-    token_type: String(json.token_type || "Bearer"),
-    expires_in: Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn : 900,
-  };
-  saveKimiCredentials(next, { profile });
-  return next.access_token;
+function kimiLoginExpiredError() {
+  const error = new Error("Kimi login expired. Run 'kimi' in Terminal to renew it.");
+  error.code = "AUTH_EXPIRED";
+  return error;
 }
 
 async function fetchKimiUsage(accessToken, { profile, fetchImpl = fetch } = {}) {
@@ -2181,27 +2128,14 @@ async function fetchKimiLimits({ home, env, fetchImpl = fetch } = {}) {
   }
   const cacheIdentity = kimiProfileIdentity(profile);
   try {
-    if (kimiCredentialsExpired(creds) && creds?.refresh_token) {
-      accessToken = await refreshKimiAccessToken({
-        refreshToken: creds.refresh_token,
-        profile,
-        fetchImpl,
-      });
-    }
+    // The credentials file belongs to Kimi Code; an expired login is renewed
+    // by running kimi, never refreshed and rewritten here.
+    if (kimiCredentialsExpired(creds)) throw kimiLoginExpiredError();
     let body;
     try {
       body = await fetchKimiUsage(accessToken, { profile, fetchImpl });
     } catch (error) {
-      if (error?.message === "token_expired" && creds?.refresh_token) {
-        accessToken = await refreshKimiAccessToken({
-          refreshToken: creds.refresh_token,
-          profile,
-          fetchImpl,
-        });
-        body = await fetchKimiUsage(accessToken, { profile, fetchImpl });
-      } else {
-        throw error;
-      }
+      throw error?.message === "token_expired" ? kimiLoginExpiredError() : error;
     }
     return {
       configured: true,
@@ -2355,6 +2289,7 @@ async function extractGeminiOauthClientCredentials({ commandRunner, home } = {})
 // actionable, so none of them may be hidden behind the stale disk-cache
 // fallback (opencode-go auth_error precedent).
 const GEMINI_NOT_LOGGED_IN_MESSAGE = "Not logged in to Gemini. Run 'gemini' in Terminal to authenticate.";
+let geminiRefreshedAccessToken = null;
 
 async function refreshGeminiAccessToken({
   refreshToken,
@@ -2396,18 +2331,12 @@ async function refreshGeminiAccessToken({
     throw new Error("Could not parse Gemini usage: invalid token refresh response");
   }
 
-  const geminiHome = resolveGeminiHome({ home, env });
-  const credsPath = path.join(geminiHome, "oauth_creds.json");
-  try {
-    const creds = loadGeminiCredentials({ home, env }) || {};
-    creds.access_token = json.access_token;
-    if (json.id_token) creds.id_token = json.id_token;
-    if (typeof json.expires_in === "number" && Number.isFinite(json.expires_in)) {
-      creds.expiry_date = Date.now() + json.expires_in * 1000;
-    }
-    fs.writeFileSync(credsPath, JSON.stringify(creds, null, 2));
-  } catch (_error) {}
-
+  // oauth_creds.json belongs to the Gemini CLI and is never rewritten. Google
+  // keeps the refresh token valid, so the new access token lives in memory only.
+  const expiresInMs = Number.isFinite(json.expires_in) ? json.expires_in * 1000 : 0;
+  geminiRefreshedAccessToken = expiresInMs > 0
+    ? { refreshToken, accessToken: json.access_token, expiresAtMs: Date.now() + expiresInMs }
+    : null;
   return json.access_token;
 }
 
@@ -2581,13 +2510,16 @@ async function fetchGeminiLimits({ home, env, fetchImpl = fetch, commandRunner }
     let accessToken = creds.access_token;
     const expiry = Number(creds.expiry_date);
     if (Number.isFinite(expiry) && expiry > 0 && expiry < Date.now() && creds.refresh_token) {
-      accessToken = await refreshGeminiAccessToken({
-        refreshToken: creds.refresh_token,
-        home,
-        env,
-        fetchImpl,
-        commandRunner,
-      });
+      const cached = geminiRefreshedAccessToken;
+      accessToken = cached?.refreshToken === creds.refresh_token && cached.expiresAtMs > Date.now() + 60_000
+        ? cached.accessToken
+        : await refreshGeminiAccessToken({
+          refreshToken: creds.refresh_token,
+          home,
+          env,
+          fetchImpl,
+          commandRunner,
+        });
     }
 
     const codeAssist = await loadGeminiCodeAssistStatus(accessToken, { fetchImpl });
@@ -4677,39 +4609,17 @@ async function fetchUsageLimitsUncached({
   const claudeTokenExpiresAtMs = claudeOauth?.expiresAtMs ?? null;
   const claudePlanType = claudeSubscription?.planType || null;
 
-  // Match the official Codex CLI: prefer the access token's JWT expiry and refresh only
-  // within five minutes of it; fall back to last_refresh >8 days for opaque/legacy tokens.
-  // Best-effort: a refresh failure still falls through to the existing access token.
-  let refreshError = null;
-  let codexAuthRefreshed = codexAuth;
-  if (codexAuth
-    && isTokenStale(codexAuth.lastRefresh, nowMs, codexAuth.accessToken)
-    && codexAuth.refreshToken) {
-    try {
-      const newTokens = await refreshCodexTokens({
-        refreshToken: codexAuth.refreshToken,
-        fetchImpl,
-      });
-      const updatedAuth = await persistRefreshedAuth(
-        codexAuth.authPath,
-        codexAuth.authJson,
-        newTokens,
-      );
-      codexAuthRefreshed = {
-        ...codexAuth,
-        accessToken: newTokens.access_token,
-        refreshToken: newTokens.refresh_token,
-        lastRefresh: updatedAuth.last_refresh,
-        authJson: updatedAuth,
-      };
-    } catch (err) {
-      refreshError = err;
-    }
-  }
+  // auth.json belongs to the Codex CLI. OpenAI rotates refresh tokens, so
+  // refreshing here without writing back would log Codex out; an expired login
+  // is reported instead and renewed by running codex.
+  const codexExpiresAtMs = codexAuth ? parseJwtExpirationMs(codexAuth.accessToken) : null;
+  const refreshError = codexExpiresAtMs !== null && codexExpiresAtMs <= nowMs
+    ? Object.assign(new Error("Codex login expired. Run `codex` to renew it."), { code: "REFRESH_TOKEN_EXPIRED" })
+    : null;
 
-  const codexToken = codexAuthRefreshed?.accessToken || null;
-  const codexAccountId = codexAuthRefreshed?.accountId || null;
-  const codexPlanType = codexAuthRefreshed?.planType || null;
+  const codexToken = codexAuth?.accessToken || null;
+  const codexAccountId = codexAuth?.accountId || null;
+  const codexPlanType = codexAuth?.planType || null;
 
   // Skip the upstream Claude call entirely while a 429 cooldown is active — calling again
   // just renews the penalty. The result handling below serves cache or a cooldown message.
@@ -5640,6 +5550,7 @@ function resetUsageLimitsCache({ invalidateInFlight = false } = {}) {
   for (const key of Object.keys(cacheBySelection)) {
     cacheBySelection[key] = { data: null, expiresAtMs: 0 };
   }
+  geminiRefreshedAccessToken = null;
   // Ordinary resets still let a running fetch serve refresh=1 callers; a
   // credential replacement must not, so drop the old-key promises too. The
   // in-flight map is walked on its own: a selection can hold a promise before

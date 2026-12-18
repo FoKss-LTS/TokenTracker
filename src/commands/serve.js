@@ -3,10 +3,14 @@ const os = require("node:os");
 const path = require("node:path");
 const fssync = require("node:fs");
 const cp = require("node:child_process");
+const crypto = require("node:crypto");
 
 const { resolveTrackerPaths } = require("../lib/tracker-paths");
 const {
   createLocalApiHandler,
+  isValidLocalAuthToken,
+  localAuthTokenMatches,
+  LOCAL_AUTH_COOKIE,
   normalizeLocalHostAlias,
   parseLocalHosts,
   resolveQueuePath,
@@ -37,6 +41,11 @@ const CURRENT_PACKAGE_VERSION = (() => {
   }
 })();
 const LOCAL_BIND_HOST = "127.0.0.1";
+const LOCAL_AUTH_ENV = "TOKENTRACKER_LOCAL_AUTH_TOKEN";
+const LOCAL_AUTH_BOOTSTRAP_PATH = "/__tokentracker/auth";
+// The OAuth provider redirects the system browser here, which never holds the
+// dashboard cookie; the page itself only reads the one-time native flag.
+const PUBLIC_PAGE_PATHS = new Set(["/auth/callback"]);
 const NATIVE_BACKGROUND_SYNC_INTERVAL_MS = 60_000;
 const STATIC_ASSET_EXTENSIONS = new Set([
   ".css",
@@ -127,6 +136,7 @@ async function cmdServe(argv) {
   }
 
   // 3. Create handler
+  const localAuth = resolveLocalAuth();
   const handleApi = createLocalApiHandler({
     queuePath,
     // Snapshot the package version at process start. If this installation is
@@ -135,6 +145,8 @@ async function cmdServe(argv) {
     // package.json from disk.
     serverVersion: CURRENT_PACKAGE_VERSION,
     localHosts: opts.localHostsExplicit ? opts.localHosts : null,
+    localAuthToken: localAuth.token,
+    requireLocalAuth: localAuth.required,
   });
 
   const server = http.createServer(async (req, res) => {
@@ -148,6 +160,11 @@ async function cmdServe(argv) {
         return;
       }
       const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+
+      if (url.pathname === LOCAL_AUTH_BOOTSTRAP_PATH) {
+        handleLocalAuthBootstrap(req, res, url, localAuth.token);
+        return;
+      }
 
       // CORS preflight
       if (req.method === "OPTIONS" && !url.pathname.startsWith("/api/auth/")) {
@@ -167,6 +184,11 @@ async function cmdServe(argv) {
       ) {
         const handled = await handleApi(req, res, url);
         if (handled) return;
+      }
+
+      if (localAuth.required && isDashboardPageRequest(req, url) && !handleApi.hasLocalAuthToken(req)) {
+        sendLocalAuthRequired(res);
+        return;
       }
 
       // Static files
@@ -216,7 +238,9 @@ async function cmdServe(argv) {
   }
 
   {
-    const url = getLocalServerUrl(port);
+    const url = localAuth.required
+      ? localAuthBootstrapUrl(getLocalServerUrl(port), localAuth.token)
+      : getLocalServerUrl(port);
     process.stdout.write(
       [
         "",
@@ -224,6 +248,9 @@ async function cmdServe(argv) {
         "",
         `    ${url}`,
         "",
+        ...(localAuth.required
+          ? ["  The link carries this session's access key; other local programs cannot use the API without it.", ""]
+          : []),
         `  Data: ${queuePath}`,
         `  Press Ctrl+C to stop.`,
         "",
@@ -698,6 +725,75 @@ function startConfiguredOllamaProxy(trackerDir) {
   }
 }
 
+// The token comes from the Windows host (which sends it as a header and a
+// WebView cookie) or is generated per launch. It is removed from the
+// environment so sync children and other spawned tools never inherit it.
+function resolveLocalAuth(env = process.env) {
+  const provided = env[LOCAL_AUTH_ENV];
+  delete env[LOCAL_AUTH_ENV];
+  const shell = String(env.TOKENTRACKER_APP_SHELL || "").trim().toLowerCase();
+  return {
+    token: isValidLocalAuthToken(provided) ? provided : crypto.randomBytes(32).toString("hex"),
+    // The macOS and Linux desktop shells do not send the token.
+    required: shell !== "macos" && shell !== "linux",
+  };
+}
+
+function localAuthBootstrapUrl(baseUrl, token) {
+  return `${baseUrl}${LOCAL_AUTH_BOOTSTRAP_PATH}?token=${token}`;
+}
+
+function safeRedirectPath(value) {
+  if (
+    typeof value !== "string"
+    || !value.startsWith("/")
+    || value.startsWith("//")
+    || value.includes("\\")
+    || /[\u0000-\u001f\u007f]/.test(value)
+  ) {
+    return "/";
+  }
+  return value;
+}
+
+function handleLocalAuthBootstrap(req, res, url, token) {
+  const method = String(req.method || "GET").toUpperCase();
+  if (method !== "GET" || !localAuthTokenMatches(url.searchParams.get("token") || "", token)) {
+    sendLocalAuthRequired(res);
+    return;
+  }
+  res.writeHead(302, {
+    Location: safeRedirectPath(url.searchParams.get("next")),
+    "Set-Cookie": `${LOCAL_AUTH_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax`,
+    "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
+  });
+  res.end();
+}
+
+function isDashboardPageRequest(req, url) {
+  const method = String(req.method || "GET").toUpperCase();
+  if (method !== "GET" && method !== "HEAD") return false;
+  const pathname = url.pathname || "/";
+  if (isApiPath(pathname) || PUBLIC_PAGE_PATHS.has(pathname)) return false;
+  const ext = path.posix.extname(pathname).toLowerCase();
+  return ext === "" || ext === ".html";
+}
+
+function sendLocalAuthRequired(res) {
+  res.writeHead(401, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "no-store",
+  });
+  res.end(
+    "<!doctype html><meta charset=\"utf-8\"><title>Token Tracker</title>"
+    + "<body style=\"font-family:system-ui,sans-serif;max-width:36rem;margin:4rem auto;line-height:1.5\">"
+    + "<h1>Token Tracker</h1>"
+    + "<p>This dashboard only opens through its access link. Use the link printed by "
+    + "<code>tokentracker serve</code>, or open the dashboard from the Token Tracker app.</p>",
+  );
+}
+
 function isApiPath(pathname) {
   return (
     pathname.startsWith("/api/")
@@ -908,6 +1004,9 @@ module.exports = {
   parseServeScriptPath,
   resolveTokenTrackerPackageRoot,
   resolveDefaultPort,
+  resolveLocalAuth,
+  safeRedirectPath,
+  isDashboardPageRequest,
   shouldServeSpaFallback,
   startNativeBackgroundSync,
   NATIVE_BACKGROUND_SYNC_INTERVAL_MS,

@@ -783,6 +783,7 @@ internal sealed class DashboardWindow : Window
         // Recovery must never replay a one-time code or retain it as the home page.
         if (pathAndQuery.StartsWith("/auth/callback?", StringComparison.Ordinal))
             _pendingPathAndQuery = "/?app=1";
+        LocalAuth.ApplyCookie(_webView.CoreWebView2, _server.BaseUrl);
         _webView.CoreWebView2.Navigate(_server.BaseUrl + pathAndQuery);
     }
 

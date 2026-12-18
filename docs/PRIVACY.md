@@ -8,6 +8,19 @@ For the iPhone app and its Home Screen widgets, see the [iPhone privacy policy](
 
 This document lists **every** network request the software can make, what each one sends, and how to switch it off. If you find a request that is not listed here, that is a bug — please [open an issue](https://github.com/xiufengsun/TokenTracker/issues).
 
+### Changes in this fork
+
+This hardened fork differs from upstream TokenTracker in these ways:
+
+- **Telemetry is off** unless you set `TOKENTRACKER_TELEMETRY=1` (see §3.1).
+- **No hooks are written into your AI tools** unless you run `tokentracker init --hooks`. Plain `init`, `serve` and the desktop apps only read files the tools already produce. Without hooks, new usage from Claude Code, Codex, Gemini and other hook-based tools appears at the next sync: `tokentracker sync`, `serve` startup, or the Windows app's once-a-minute local scan.
+- **Provider login files are read-only.** TokenTracker never refreshes or rewrites the credentials of Codex, Grok, Kimi or any other tool. When a stored login has expired, the quota card asks you to open that tool so it can renew its own login. Gemini's short-lived access token is refreshed in memory only and never saved.
+- **No GitHub token is used.** The star counter makes an anonymous request; the Star button opens GitHub in your browser.
+- **Skill downloads are off.** The Skills tab manages skills already on disk. Browsing the remote catalog, installing, updating or adding a GitHub repo returns an error and makes no network request.
+- **Your computer's hostname is never sent.** Cloud device registration uses a generic label ("Windows computer", "Mac", "Linux computer"), and CLI sign-in reports only OS and CPU architecture.
+- **The Windows app does not check for or install updates.** Its updater installed upstream releases, which would replace this fork's changes. Update by pulling and rebuilding the fork yourself.
+- **The local dashboard server requires an access key** on every API route and page (see §3.4).
+
 ---
 
 ## 1. What never leaves your machine
@@ -19,7 +32,7 @@ TokenTracker's parsers extract numbers and timestamps only. TRAE Work CN is a na
 - **Prompts, responses, and conversation bodies** — TokenTracker may parse local tool files containing conversation records to extract usage metrics, but prompt and response texts are never persisted, collected, or transmitted
 - **File contents** from your projects
 - **Commit messages and diffs** — Git attribution runs `git log` locally, uses the subject line only to detect reverts, and keeps nothing
-- **API keys, cookies, and session tokens** belonging to your AI providers are never persisted or logged by TokenTracker
+- **API keys, cookies, and session tokens** belonging to your AI providers are never persisted, logged or rewritten by TokenTracker
 
 **Recorded locally, never uploaded:**
 
@@ -58,8 +71,8 @@ To erase everything TokenTracker knows about you, delete that directory. `tokent
 | **Error reporting** | `*.ingest.sentry.io` (Sentry) | Crash/exception events from the dashboard and (when enabled) the Node CLI/EmbeddedServer: stack traces, release, environment, and shell tag. **Off unless a DSN is configured.** Session Replay and performance tracing are off. Common secret patterns (tokens, Authorization headers, JWTs) are scrubbed before send; console breadcrumbs are dropped. On the hosted dashboard, browser Do-Not-Track / Global Privacy Control is respected (same idea as PostHog). | On uncaught errors only |
 | **Provider quota reads** | The provider's own API (`api.anthropic.com`, `chatgpt.com`, `cursor.com`, `api.github.com`, `api.kimi.com`, `api.z.ai`, `qoder.com`, `qoder.com.cn`, `openapi.qoder.sh`, `openapi.qoder.com.cn`, `cloudcode-pa.googleapis.com`, …) | Whatever that provider's own endpoint requires, authenticated with the credentials **that provider already stored on your machine**. Your computer contacts the provider directly. The raw response stays on the device. Section 4 describes which quota fields can sync separately. If you enable **Use System Certificates** in the macOS app (off by default), the bundled server also trusts eligible certificates from your macOS Keychain; certificate and hostname checks stay enabled, and a trusted inspection proxy can read provider credentials and responses for traffic it intercepts. | During normal desktop quota reads, including manual refreshes |
 | **TRAE Work CN usage read** | TRAE's internal API | Transmits the existing sign-in authorization from the locally signed-in TRAE Work CN app to TRAE; reads usage metadata only. TokenTracker never persists or logs the auth token or prompt/response content. | Off unless you set `TOKENTRACKER_TRAE_CN_USAGE=1`; then during eligible non-background sync when local TRAE Work CN auth exists |
-| **GitHub star count** | `api.github.com` | Nothing but the request itself (public repo metadata) | On dashboard load |
-| **Update check** | `api.github.com` | Nothing but the request itself | Windows: once at launch. macOS: only when you click "Check for Updates" |
+| **GitHub star count** | `api.github.com` | Nothing but the request itself (public repo metadata). No GitHub token is attached, even if `GH_TOKEN`, `GITHUB_TOKEN` or a `gh` login exists | On dashboard load |
+| **Update check** | `api.github.com` | Nothing but the request itself | Windows: never in this fork. macOS: only when you click "Check for Updates" |
 | **Pricing data refresh** | `raw.githubusercontent.com` | Nothing but the request itself (public model pricing JSON from BerriAI/litellm) | At most once every 24 hours when the local pricing cache is missing or stale |
 
 In this fork the heartbeat, dashboard analytics, and Sentry error reporting are **off by default** and are enabled together by a single opt-in:
@@ -85,12 +98,19 @@ Audit: [`src/lib/telemetry.js`](../src/lib/telemetry.js), [`dashboard/src/lib/an
 | **IP check page** | `ip.net.coffee`, `claude.ai`, `1.1.1.1` | Your IP address is, by design, what these endpoints observe — that page exists to tell you how providers see your network | Opening the IP Check page |
 | **Service status page** | Provider status pages (`status.claude.com`, `status.openai.com`, `status.cursor.com`, …) | Nothing but the request itself | Opening the Service Status page |
 | **Share card fonts** | `fonts.googleapis.com` | Standard web-font request; Google can see your IP address | Generating a share image |
+| **Skills catalog and downloads** | — | Nothing. Disabled in this fork; the Skills tab only manages skills already on disk | — |
 
 ### 3.3 Never
 
 - No request contains prompt text, responses, file contents, paths, or project names.
 - We operate no ad network, no data broker integration, and no cross-site tracking.
 - We do not sell or rent your data. The service providers listed below process the information needed for the features you use, as described in this policy.
+
+### 3.4 The local dashboard server
+
+`tokentracker serve` and the desktop apps run a server on `127.0.0.1` only. Each start creates a random access key. The CLI prints a one-time link (`http://127.0.0.1:<port>/__tokentracker/auth?token=...`) and opens it; the link stores the key in an `HttpOnly` cookie and redirects to the dashboard. The Windows app passes the key to its own server through an environment variable and attaches it to its webviews and HTTP calls. Without the key, every API route and dashboard page answers `401`, so other programs and browser tabs cannot read your usage or change settings. The only open routes are static assets, the OAuth callback page, `/api/runtime-config.js`, and `/api/local-auth`, which returns the server version and gives the key only to callers that already hold it.
+
+A program running as your Windows user can still read the key from the server process's environment. The key protects against other local users, other machines and web pages, not against malware already running under your account. The macOS and Linux apps in this repository were not updated, so the check is off when the server runs inside them.
 
 ---
 
@@ -102,6 +122,8 @@ Local tracking on a computer works without an account. The iPhone app requires a
 
 - Hourly usage buckets, each containing exactly: `hour_start`, `source`, `model`, `input_tokens`, `output_tokens`, `cached_input_tokens`, `cache_creation_input_tokens`, `reasoning_output_tokens`, `total_tokens`, `conversation_count`
 - A machine id at device-registration time, so usage from several computers can be merged into one account without double-counting
+- A generic device label ("Windows computer", "Mac", "Linux computer") and, for CLI sign-in, your OS and CPU architecture (for example `win32-x64`). Your hostname is not sent
+- **TRAE Work CN only** (when `TOKENTRACKER_TRAE_CN_USAGE=1` is set): per-session token totals, one record per TRAE session, containing exactly `source`, `session_id` (TRAE's own opaque id), `model`, `bucket_start`, `input_tokens`, `output_tokens`, `cached_input_tokens`, `cache_creation_input_tokens`, `reasoning_output_tokens`, `total_tokens` and `snapshot_verified_at`. TRAE reports this usage per account, so the cloud stores it per session to avoid double-counting across computers. No other tool's sessions are uploaded
 - The email address and display name from your OAuth provider (GitHub or Google)
 
 **Quota sync.** With Cloud sync on, regular desktop quota reads sync available readings for visible providers, including on computers where sync was already enabled. These reads respect existing provider permissions. Turning on sync does not trigger an extra quota request or start a new polling schedule. To request current readings, open Limits on this computer and refresh. Supported readings include the provider, quota window and duration, percentage used, reset time if available, and capture time. For Codex and ZCode the snapshot also carries the number of unused reset credits and, when the provider reports them, their expiry times (at most 10). The snapshot excludes raw provider responses, provider account IDs, credit IDs and credentials.
@@ -111,7 +133,7 @@ Personal Cloud keeps only the latest snapshot per device for your account. Quota
 **Not sent, ever:**
 
 - Prompts, responses, file contents, project or repository names, file paths
-- Local session records — `session.queue.jsonl` stays on your machine
+- Local session records — `session.queue.jsonl` stays on your machine (the TRAE Work CN records above are the only per-session upload)
 - Per-project breakdowns — `project.queue.jsonl` is never uploaded
 - Any provider credential
 

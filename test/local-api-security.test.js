@@ -157,11 +157,14 @@ function loadLocalApiWithSpawn(fakeSpawn) {
   };
 }
 
-test("local device metadata exposes the system name separately from machine identity", () => {
+test("local device metadata uses a generic OS name and never the hostname", () => {
   const { getSystemDeviceName } = require("../src/lib/local-api");
-  const expected = os.hostname().replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 128) || null;
-  assert.equal(getSystemDeviceName(), expected);
-  assert.doesNotMatch(getSystemDeviceName() || "", /^Token Tracker .*#/u);
+  assert.equal(getSystemDeviceName("win32"), "Windows computer");
+  assert.equal(getSystemDeviceName("darwin"), "Mac");
+  assert.equal(getSystemDeviceName("linux"), "Linux computer");
+  assert.equal(getSystemDeviceName("freebsd"), "Computer");
+  assert.notEqual(getSystemDeviceName(), os.hostname());
+  assert.doesNotMatch(getSystemDeviceName(), /^Token Tracker .*#/u);
 });
 
 test("local auth reports the serve runtime version when provided", async (t) => {
@@ -1313,7 +1316,8 @@ test("local sync drain request mints a device token from relayed login when none
       assert.equal(opts.headers.Authorization, "Bearer access-token");
       const body = JSON.parse(String(opts.body || "{}"));
       assert.equal(body.machine_id, "machine-abcdef12");
-      assert.equal(body.device_name, os.hostname().replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 128));
+      assert.equal(body.device_name, require("../src/lib/local-api").getSystemDeviceName());
+      assert.notEqual(body.device_name, os.hostname());
       assert.equal(
         body.platform,
         process.platform === "darwin" ? "MacIntel" :

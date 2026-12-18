@@ -62,28 +62,20 @@ test("active global profile never falls back to a stale mainland or legacy login
 }));
 
 for (const expireFirst of [true, false]) {
-  test(`global refresh ${expireFirst ? "before usage" : "after a 401"} updates only the active slot`, fixture(async (home) => {
+  test(`global login ${expireFirst ? "expired locally" : "rejected with 401"} is reported, never refreshed or rewritten`, fixture(async (home) => {
     const legacy = writeLogin(home, { region: "mainland", dirname: ".kimi" });
     const originalLegacy = fs.readFileSync(legacy, "utf8");
     const globalFile = writeLogin(home, { expired: expireFirst });
+    const originalGlobal = fs.readFileSync(globalFile, "utf8");
     const calls = [];
-    let usageCalls = 0;
     const result = await fetchKimiLimits({ home, env: {}, fetchImpl: async (url, options) => {
       calls.push(url);
       assert.equal(options.redirect, "error");
-      if (url === "https://auth.kimi.ai/api/oauth/token") {
-        assert.equal(options.body.get("refresh_token"), "global-refresh");
-        return reply(200, { access_token: "fresh-global", refresh_token: "rotated-global", expires_in: 900 });
-      }
-      assert.equal(url, "https://api.kimi.ai/coding/v1/usages");
-      usageCalls++;
-      if (!expireFirst && usageCalls === 1) return reply(401);
-      assert.equal(options.headers.Authorization, "Bearer fresh-global");
-      return reply();
+      return reply(401);
     } });
-    assert.equal(result.error, null);
-    assert.equal(calls.length, expireFirst ? 2 : 3);
-    assert.equal(JSON.parse(fs.readFileSync(globalFile, "utf8")).refresh_token, "rotated-global");
+    assert.match(result.error, /Kimi login expired/);
+    assert.deepEqual(calls, expireFirst ? [] : ["https://api.kimi.ai/coding/v1/usages"]);
+    assert.equal(fs.readFileSync(globalFile, "utf8"), originalGlobal);
     assert.equal(fs.readFileSync(legacy, "utf8"), originalLegacy);
   }));
 }
@@ -117,19 +109,4 @@ test("malformed, unsupported or cross-region profiles send no credentials", fixt
     assert.equal(result.configured, true);
     assert.ok(result.error);
   }
-}));
-
-test("in-flight refresh keeps the original profile when config changes", fixture(async (home) => {
-  const globalFile = writeLogin(home, { expired: true });
-  const result = await fetchKimiLimits({ home, env: {}, fetchImpl: async (url) => {
-    if (url === "https://auth.kimi.ai/api/oauth/token") {
-      writeLogin(home, { region: "mainland" });
-      return reply(200, { access_token: "fresh-global", expires_in: 900 });
-    }
-    assert.equal(url, "https://api.kimi.ai/coding/v1/usages");
-    return reply();
-  } });
-  assert.equal(result.error, null);
-  assert.equal(JSON.parse(fs.readFileSync(globalFile, "utf8")).access_token, "fresh-global");
-  assert.equal(loadKimiCredentials({ home, env: {} }).access_token, "mainland-token");
 }));

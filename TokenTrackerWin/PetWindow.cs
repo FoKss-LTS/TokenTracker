@@ -366,6 +366,7 @@ internal sealed class PetWindow : Window
     private void NavigateWhenServerReady()
     {
         if (!_coreReady || _server.Status != ServerManager.ServerStatus.Running) return;
+        LocalAuth.ApplyCookie(_webView.CoreWebView2, _server.BaseUrl);
         _webView.CoreWebView2.Navigate(_server.BaseUrl + "/pet.html?app=1");
     }
 

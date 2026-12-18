@@ -176,17 +176,23 @@ describe("/functions/tokentracker-skills auth + input", () => {
     );
   });
 
-  it("surfaces addRepo validation error via 500 with message", async () => {
-    const { status, body } = await call({
-      method: "POST",
-      headers: {
-        origin: "http://localhost:7680",
-        "x-tokentracker-local-auth": token,
-      },
-      body: { action: "add_repo", repo: { owner: "..", name: "skills" } },
-    });
-    assert.equal(status, 500);
-    assert.match(body.error, /owner and name/);
+  it("refuses remote install, update and repo actions with 403", async () => {
+    for (const body of [
+      { action: "install", skill: { source: "anthropics/skills", skillId: "pdf" } },
+      { action: "update_all", ids: [] },
+      { action: "add_repo", repo: { owner: "anthropics", name: "skills" } },
+    ]) {
+      const result = await call({
+        method: "POST",
+        headers: {
+          origin: "http://localhost:7680",
+          "x-tokentracker-local-auth": token,
+        },
+        body,
+      });
+      assert.equal(result.status, 403, body.action);
+      assert.match(result.body.error, /Skill downloads are turned off/);
+    }
   });
 
   it("GET mode=activity returns {activity: []}", async () => {
@@ -195,10 +201,23 @@ describe("/functions/tokentracker-skills auth + input", () => {
     assert.ok(Array.isArray(body.activity));
   });
 
-  it("GET mode=updates returns {updates} with no managed skills (no network)", async () => {
-    const { status, body } = await call({ method: "GET", search: "?mode=updates" });
-    assert.equal(status, 200);
-    assert.ok(body.updates && typeof body.updates === "object");
+  it("refuses remote catalog modes with 403 and makes no network request", async () => {
+    const realFetch = global.fetch;
+    let fetchCalls = 0;
+    global.fetch = async () => {
+      fetchCalls += 1;
+      throw new Error("must not fetch");
+    };
+    try {
+      for (const mode of ["discover", "search", "popular", "updates"]) {
+        const { status, body } = await call({ method: "GET", search: `?mode=${mode}&force=1` });
+        assert.equal(status, 403, mode);
+        assert.match(body.error, /Skill downloads are turned off/);
+      }
+      assert.equal(fetchCalls, 0);
+    } finally {
+      global.fetch = realFetch;
+    }
   });
 
   it("GET mode=skill_usage returns priced shape joined with installed", async () => {
@@ -258,26 +277,4 @@ describe("/functions/tokentracker-skills auth + input", () => {
     assert.equal(body.unusedInstalled.some((entry) => entry.directory === "beta/name-leaf-collision"), true);
   });
 
-  it("GET mode=popular returns install-sorted skills (stubbed fetch)", async () => {
-    const realFetch = global.fetch;
-    global.fetch = async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({
-        count: 2,
-        skills: [
-          { id: "o/r:low", name: "Low", skillId: "low", source: "o/r", installs: 3 },
-          { id: "o/r:high", name: "High", skillId: "high", source: "o/r", installs: 900 },
-        ],
-      }),
-    });
-    try {
-      const { status, body } = await call({ method: "GET", search: "?mode=popular&force=1" });
-      assert.equal(status, 200);
-      assert.ok(Array.isArray(body.skills));
-      assert.equal(body.skills[0].name, "High", "highest installs first");
-    } finally {
-      global.fetch = realFetch;
-    }
-  });
 });

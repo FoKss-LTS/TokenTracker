@@ -242,11 +242,12 @@ it("does not use Antigravity credentials, RPCs, or a previous quota cache", asyn
   assert.equal(fs.readFileSync(credentialPath, "utf8"), credential);
 });
 
-function makeFakeCodexJwt(planType) {
+function makeFakeCodexJwt(planType, extraClaims = {}) {
   const header = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url");
   const payload = Buffer.from(
     JSON.stringify({
       "https://api.openai.com/auth": { chatgpt_plan_type: planType },
+      ...extraClaims,
     }),
   ).toString("base64url");
   return `${header}.${payload}.`;
@@ -1544,27 +1545,26 @@ describe("getUsageLimits", () => {
     }
   });
 
-  it("uses fresh Codex token for usage and reset list after stale refresh", async () => {
+  it("never refreshes a stale Codex login or rewrites auth.json", async () => {
     resetUsageLimitsCache();
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-limits-codex-refresh-"));
     try {
       const codexHome = path.join(tmp, ".codex");
       fs.mkdirSync(codexHome, { recursive: true });
       const authPath = path.join(codexHome, "auth.json");
-      // Write an auth.json whose last_refresh is >8 days old → must be refreshed.
-      fs.writeFileSync(
-        authPath,
-        JSON.stringify({
-          auth_mode: "chatgpt",
-          tokens: {
-            access_token: makeFakeCodexJwt("plus"),
-            id_token: makeFakeCodexJwt("plus"),
-            refresh_token: "rt-stale",
-            account_id: "acc-stale",
-          },
-          last_refresh: "2026-01-01T00:00:00Z",
-        }),
-      );
+      const accessToken = makeFakeCodexJwt("plus");
+      // last_refresh is >8 days old, which the Codex CLI itself would refresh.
+      const authText = JSON.stringify({
+        auth_mode: "chatgpt",
+        tokens: {
+          access_token: accessToken,
+          id_token: accessToken,
+          refresh_token: "rt-stale",
+          account_id: "acc-stale",
+        },
+        last_refresh: "2026-01-01T00:00:00Z",
+      });
+      fs.writeFileSync(authPath, authText);
 
       let refreshCalled = false;
       let whamAuthHeader = null;
@@ -1627,40 +1627,34 @@ describe("getUsageLimits", () => {
         },
       });
 
-      assert.equal(refreshCalled, true, "refresh endpoint must be called when token is stale");
-      assert.equal(whamAuthHeader, "Bearer fresh-access", "wham must use the new token");
-      assert.equal(listAuthHeader, "Bearer fresh-access", "reset list must use the new token");
+      assert.equal(refreshCalled, false, "the refresh endpoint must never be called");
+      assert.equal(whamAuthHeader, `Bearer ${accessToken}`);
+      assert.equal(listAuthHeader, `Bearer ${accessToken}`);
       assert.equal(result.codex.configured, true);
       assert.equal(result.codex.error, null);
       assert.deepEqual(result.codex.primary_window, { used_percent: 1, limit_window_seconds: 18000, reset_at: 100 });
-
-      // Persisted auth.json gets the new tokens + a fresh last_refresh.
-      const updated = JSON.parse(fs.readFileSync(authPath, "utf8"));
-      assert.equal(updated.tokens.access_token, "fresh-access");
-      assert.equal(updated.tokens.refresh_token, "fresh-refresh");
-      assert.notEqual(updated.last_refresh, "2026-01-01T00:00:00Z");
+      assert.equal(fs.readFileSync(authPath, "utf8"), authText);
     } finally {
       resetUsageLimitsCache();
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 
-  it("surfaces a reauth-required error when the refresh token itself is expired", async () => {
+  it("surfaces a reauth-required error when an expired Codex login is rejected", async () => {
     resetUsageLimitsCache();
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-limits-codex-reauth-"));
     try {
       const codexHome = path.join(tmp, ".codex");
       fs.mkdirSync(codexHome, { recursive: true });
-      fs.writeFileSync(
-        path.join(codexHome, "auth.json"),
-        JSON.stringify({
-          tokens: {
-            access_token: makeFakeCodexJwt("plus"),
-            refresh_token: "rt-dead",
-          },
-          last_refresh: "2026-01-01T00:00:00Z",
-        }),
-      );
+      const authJson = JSON.stringify({
+        tokens: {
+          access_token: makeFakeCodexJwt("plus", { exp: 1_700_000_000 }),
+          refresh_token: "rt-dead",
+        },
+        last_refresh: "2026-01-01T00:00:00Z",
+      });
+      fs.writeFileSync(path.join(codexHome, "auth.json"), authJson);
+      const requestedUrls = [];
 
       const result = await getUsageLimits({
         home: tmp,
@@ -1673,13 +1667,7 @@ describe("getUsageLimits", () => {
           return { status: 1, stdout: "" };
         },
         fetchImpl(url) {
-          if (typeof url === "string" && url.includes("auth.openai.com/oauth/token")) {
-            return Promise.resolve({
-              ok: false,
-              status: 401,
-              json: async () => ({ error: { code: "refresh_token_expired" } }),
-            });
-          }
+          requestedUrls.push(String(url));
           if (url === CODEX_WHAM_USAGE_URL) {
             return Promise.resolve({
               ok: false,
@@ -1693,14 +1681,16 @@ describe("getUsageLimits", () => {
 
       assert.equal(result.codex.configured, true);
       assert.equal(result.codex.auth_action_required, "reauth");
-      assert.match(result.codex.error, /Run `codex login` to re-authenticate/);
+      assert.match(result.codex.error, /Run `codex` to renew it/);
+      assert.equal(requestedUrls.some((url) => url.includes("oauth/token")), false);
+      assert.equal(fs.readFileSync(path.join(codexHome, "auth.json"), "utf8"), authJson);
     } finally {
       resetUsageLimitsCache();
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 
-  it("uses live Codex usage when refresh fails but the access token remains valid", async () => {
+  it("uses live Codex usage when a stale login's access token still works", async () => {
     resetUsageLimitsCache();
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-limits-codex-valid-access-"));
     try {
@@ -2943,7 +2933,7 @@ describe("getUsageLimits", () => {
     }
   });
 
-  it("refreshes expired Kimi credentials before fetching usage limits", async () => {
+  it("reports an expired Kimi login without refreshing or rewriting credentials", async () => {
     resetUsageLimitsCache();
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-limits-kimi-refresh-"));
     try {
@@ -2951,17 +2941,15 @@ describe("getUsageLimits", () => {
       const credsPath = path.join(kimiHome, "credentials", "kimi-code.json");
       fs.mkdirSync(path.dirname(credsPath), { recursive: true });
       fs.writeFileSync(path.join(kimiHome, "config.toml"), 'default_model = "kimi-code/kimi-for-coding"\n');
-      fs.writeFileSync(
-        credsPath,
-        JSON.stringify({
-          access_token: "expired-kimi-token",
-          refresh_token: "refresh-kimi-token",
-          expires_at: 1,
-          scope: "kimi-code",
-          token_type: "Bearer",
-          expires_in: 900,
-        }),
-      );
+      const credsText = JSON.stringify({
+        access_token: "expired-kimi-token",
+        refresh_token: "refresh-kimi-token",
+        expires_at: 1,
+        scope: "kimi-code",
+        token_type: "Bearer",
+        expires_in: 900,
+      });
+      fs.writeFileSync(credsPath, credsText);
 
       const calls = [];
       const result = await getUsageLimits({
@@ -3006,17 +2994,9 @@ describe("getUsageLimits", () => {
       // in parallel; pick the Kimi ones by URL so the assertions don't
       // depend on Promise.all slot order.
       const kimiCalls = calls.filter((c) => urlHostMatches(c.url, "kimi.com"));
-      assert.equal(kimiCalls[0].url, "https://auth.kimi.com/api/oauth/token");
-      assert.match(kimiCalls[0].body, /grant_type=refresh_token/);
-      assert.match(kimiCalls[0].body, /refresh_token=refresh-kimi-token/);
-      assert.equal(kimiCalls[1].authorization, "Bearer fresh-kimi-token");
-      assert.equal(result.kimi.error, null);
-      assert.equal(result.kimi.primary_window.used_percent, 40);
-
-      const saved = JSON.parse(fs.readFileSync(credsPath, "utf8"));
-      assert.equal(saved.access_token, "fresh-kimi-token");
-      assert.equal(saved.refresh_token, "fresh-refresh-token");
-      assert.ok(saved.expires_at > Date.now() / 1000);
+      assert.deepEqual(kimiCalls, []);
+      assert.match(result.kimi.error, /Kimi login expired/);
+      assert.equal(fs.readFileSync(credsPath, "utf8"), credsText);
     } finally {
       resetUsageLimitsCache();
       fs.rmSync(tmp, { recursive: true, force: true });

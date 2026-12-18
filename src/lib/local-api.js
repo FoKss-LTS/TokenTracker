@@ -55,18 +55,22 @@ const ACCOUNT_VIEW_FAILURE_BACKOFF_MS = 2 * 60_000;
 // edge can still fill the payload cache and end the backoff early.
 const ACCOUNT_VIEW_BACKGROUND_TIMEOUT_FACTOR = 5;
 const TRACKER_BIN = path.resolve(__dirname, "../../bin/tracker.js");
-const MAX_DEVICE_NAME_LENGTH = 128;
+// Remote skill catalogs and installs write instructions into agent skill
+// folders from third-party repositories, so this build serves only local
+// skill management.
+const SKILL_DOWNLOADS_OFF_MESSAGE = "Skill downloads are turned off in this build";
+const REMOTE_SKILL_MODES = new Set(["discover", "search", "popular", "updates"]);
+const REMOTE_SKILL_ACTIONS = new Set(["install", "update_all", "add_repo"]);
+const GENERIC_DEVICE_NAMES = {
+  win32: "Windows computer",
+  darwin: "Mac",
+  linux: "Linux computer",
+};
 
-function getSystemDeviceName() {
-  try {
-    const hostname = os.hostname()
-      .replace(/[\u0000-\u001f\u007f]/g, "")
-      .trim()
-      .slice(0, MAX_DEVICE_NAME_LENGTH);
-    return hostname || null;
-  } catch {
-    return null;
-  }
+// The machine hostname often contains the user's name, so the default device
+// label sent to the cloud is a generic OS name instead.
+function getSystemDeviceName(platform = process.platform) {
+  return GENERIC_DEVICE_NAMES[platform] || "Computer";
 }
 
 // Avatar proxy (see /api/avatar-proxy below). In-memory LRU; survives the
@@ -1162,6 +1166,36 @@ function parseCookieHeader(value) {
   return out;
 }
 
+const LOCAL_AUTH_HEADER = "x-tokentracker-local-auth";
+const LOCAL_AUTH_COOKIE = "tokentracker_local_auth";
+const LOCAL_AUTH_TOKEN_RE = /^[A-Za-z0-9_-]{32,128}$/;
+const LOCAL_AUTH_REQUIRED_MESSAGE =
+  "Open the dashboard from the link printed by `tokentracker serve`.";
+// Readable without the token: the page shell needs runtime-config.js, a
+// second `serve` probes local-auth for the version, and the OAuth callback in
+// the system browser reads the one-time native flag (a boolean).
+const PUBLIC_LOCAL_GET_ROUTES = new Set([
+  "/api/runtime-config.js",
+  "/api/local-auth",
+  "/api/auth-bridge/verifier",
+]);
+
+function isValidLocalAuthToken(value) {
+  return typeof value === "string" && LOCAL_AUTH_TOKEN_RE.test(value);
+}
+
+function localAuthTokenMatches(candidate, expected) {
+  if (typeof candidate !== "string" || !candidate || typeof expected !== "string") return false;
+  const a = Buffer.from(candidate);
+  const b = Buffer.from(expected);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function isPublicLocalRoute(req, pathname) {
+  const method = String(req?.method || "GET").toUpperCase();
+  return (method === "GET" || method === "HEAD") && PUBLIC_LOCAL_GET_ROUTES.has(pathname);
+}
+
 const LOCAL_HOST_DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const PRODUCTION_HOSTNAMES = new Set(["tokentracker.cc", "www.tokentracker.cc"]);
 
@@ -1593,7 +1627,7 @@ function buildProxyHeaders(headers) {
 // Main handler factory
 // ---------------------------------------------------------------------------
 
-function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir: isolatedTrackerDataDir = null, syncContext = null, localHosts = null, whatsNewService = null, githubStarService = null }) {
+function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir: isolatedTrackerDataDir = null, syncContext = null, localHosts = null, whatsNewService = null, githubStarService = null, localAuthToken: providedLocalAuthToken = null, requireLocalAuth = false }) {
   const t3QuotaSource = t3QuotaSourceConfig(process.env);
   const githubStar = githubStarService || createGithubStarService();
   const qp = queuePath || resolveQueuePath();
@@ -1627,7 +1661,9 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
   // Persisted to disk so cookies survive server restarts.
   const csrfRelayCookieName = "insforge_csrf_token";
   let relayCookies = new Map();
-  const localAuthToken = crypto.randomBytes(24).toString("hex");
+  const localAuthToken = isValidLocalAuthToken(providedLocalAuthToken)
+    ? providedLocalAuthToken
+    : crypto.randomBytes(24).toString("hex");
   const trackerDataDir = isolatedTrackerDataDir || path.dirname(qp);
   const { createLimitProfiles, ProfileError } = require("./limit-profiles");
   const limitProfiles = createLimitProfiles({ trackerDir: trackerDataDir });
@@ -2463,13 +2499,17 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
   let _nativeAuthPending = false;
   let _nativeAuthExpiry = 0;
 
-  function isAuthorizedLocalMutation(req) {
-    const headerToken = req?.headers?.["x-tokentracker-local-auth"];
-    const cookieToken = parseCookieHeader(req?.headers?.cookie).get("tokentracker_local_auth");
+  function hasLocalAuthToken(req) {
+    const headerToken = req?.headers?.[LOCAL_AUTH_HEADER];
+    const cookieToken = parseCookieHeader(req?.headers?.cookie).get(LOCAL_AUTH_COOKIE);
     const token = typeof headerToken === "string" && headerToken.trim()
       ? headerToken.trim()
       : cookieToken || "";
-    if (!token || token !== localAuthToken) return false;
+    return localAuthTokenMatches(token, localAuthToken);
+  }
+
+  function isAuthorizedLocalMutation(req) {
+    if (!hasLocalAuthToken(req)) return false;
     return hasAllowedLoopbackOrigin(req?.headers || {}, { localHosts: getEffectiveLocalHostsSafe() });
   }
 
@@ -2503,6 +2543,10 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
 
   async function handleLocalApi(req, res, url) {
     const p = url.pathname;
+    if (requireLocalAuth && !hasLocalAuthToken(req) && !isPublicLocalRoute(req, p)) {
+      json(res, { code: "local_auth_required", error: LOCAL_AUTH_REQUIRED_MESSAGE }, 401);
+      return true;
+    }
     const inWindow = url.searchParams?.has("time_window") ? localTimeFilter(url) : null;
     if (inWindow === false || (inWindow && url.searchParams.get("account") === "1")) {
       json(res, { code: "invalid_time_window" }, 400);
@@ -2637,8 +2681,11 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         "Content-Type": "application/json",
         "Cache-Control": "no-store",
       });
+      // When every route requires the token, only a caller that already holds
+      // it (cookie or header) gets it back; others see the version only.
+      const revealToken = !requireLocalAuth || hasLocalAuthToken(req);
       res.end(JSON.stringify({
-        token: localAuthToken,
+        ...(revealToken ? { token: localAuthToken } : {}),
         ...(normalizedServerVersion ? { serverVersion: normalizedServerVersion } : {}),
       }));
       return true;
@@ -4808,6 +4855,10 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       try {
         if (method === "GET") {
           const mode = url.searchParams.get("mode") || "installed";
+          if (REMOTE_SKILL_MODES.has(mode)) {
+            json(res, { ok: false, error: SKILL_DOWNLOADS_OFF_MESSAGE }, 403);
+            return true;
+          }
           if (mode === "installed") {
             json(res, { targets: skills.targetList(), skills: skills.listInstalledSkills() });
             return true;
@@ -4929,6 +4980,10 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
           }
           const body = await readJsonBody(req);
           const action = String(body?.action || "");
+          if (REMOTE_SKILL_ACTIONS.has(action)) {
+            json(res, { ok: false, error: SKILL_DOWNLOADS_OFF_MESSAGE }, 403);
+            return true;
+          }
           if (action === "install") {
             json(res, { ok: true, skill: await skills.installSkill(body.skill, body.targets || ["claude", "codex"]) });
             return true;
@@ -5080,6 +5135,8 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
   handleLocalApi.isAllowedRequestHost = (headers) =>
     isAllowedHostHeader(headers, { localHosts: getEffectiveLocalHostsSafe() });
 
+  handleLocalApi.hasLocalAuthToken = hasLocalAuthToken;
+
   handleLocalApi.warmSessionsCache = async () => {
     try {
       const sessionAnalytics = require("./session-analytics");
@@ -5140,6 +5197,9 @@ module.exports = {
   isLoopbackHostname,
   hasAllowedLoopbackOrigin,
   isAllowedHostHeader,
+  isValidLocalAuthToken,
+  localAuthTokenMatches,
+  LOCAL_AUTH_COOKIE,
   resolveAllowedInsforgeBaseUrl,
   resolveQueuePath,
   // Exported for cross-consumer tests (pricing + native contract lock).
@@ -5151,7 +5211,7 @@ module.exports = {
   // queue, wrapped aggregator) reports the same numbers for the same data.
   normalizeQueueRow,
   // Machine-stable identity (config.json machineId) — shared with
-  // `tracker device-login`; the hostname is only a human-readable label.
+  // `tracker device-login`; the device name is only a human-readable label.
   getOrCreateMachineId,
   computeStableMachineId,
   getSystemDeviceName,

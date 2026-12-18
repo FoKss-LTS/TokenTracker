@@ -43,8 +43,13 @@ test("Windows background sync publishes through the authenticated local API", ()
   );
   assert.match(
     serverManager,
-    /LocalSyncHttp[\s\S]*UseProxy\s*=\s*false[\s\S]*Timeout\s*=\s*Timeout\.InfiniteTimeSpan/,
+    /LocalSyncHttp = LocalAuth\.CreateLoopbackClient\(Timeout\.InfiniteTimeSpan\)/,
     "Background local sync must let the server own its complete budget and cancel on shutdown",
+  );
+  assert.match(
+    read("TokenTrackerWin/LocalAuth.cs"),
+    /new HttpClient\(new HttpClientHandler \{ UseProxy = false \}\) \{ Timeout = timeout \}/,
+    "loopback clients must bypass proxies and honour the caller's timeout",
   );
   assert.match(serverManager, /SyncStarted\?\.Invoke\(\)/);
   assert.match(serverManager, /SyncCompleted\?\.Invoke\(\)/);

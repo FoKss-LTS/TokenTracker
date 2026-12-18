@@ -35,6 +35,7 @@ test("dry-run preview reports opencode install when config is missing", async ()
 
     await cmdInit([
       "--yes",
+      "--hooks",
       "--dry-run",
       "--no-auth",
       "--no-open",

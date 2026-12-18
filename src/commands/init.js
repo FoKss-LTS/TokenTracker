@@ -118,6 +118,13 @@ const ASCII_LOGO = [
 ].join("\n");
 
 const DIVIDER = "----------------------------------------------";
+// Other tools' config files (Claude/Gemini/Grok/Codex settings, plugins,
+// Python site-packages) are only modified after `init --hooks` opts in.
+const HOOKS_OFF_SUMMARY = {
+  label: "Tool hooks",
+  status: "skipped",
+  detail: "Not installed; usage is read from local logs. Run `tokentracker init --hooks` to add them.",
+};
 const DEFAULT_DASHBOARD_URL = "https://www.tokentracker.cc";
 
 // Single source of truth for the welcome screen's provider count + sample list.
@@ -185,7 +192,7 @@ async function cmdInit(argv, options = {}) {
   const notifyOriginalPath = path.join(trackerDir, "codex_notify_original.json");
   const linkCodeStatePath = path.join(trackerDir, "link_code_state.json");
 
-  const { runtime } = await readInitSettings(configPath, opts);
+  const { config, runtime } = await readInitSettings(configPath, opts);
   const notifyPath = path.join(binDir, "notify.cjs");
   const appDir = path.join(trackerDir, "app");
   const trackerBinPath = path.join(appDir, "bin", "tracker.js");
@@ -218,6 +225,7 @@ async function cmdInit(argv, options = {}) {
       trackerDir,
       notifyPath,
       runtime,
+      hooksEnabled: opts.hooks || config.hooks === true,
     });
     renderLocalReport({ summary: preview.summary, isDryRun: true });
     renderAccountNotLinked({ context: "dry-run" });
@@ -291,7 +299,7 @@ function renderWelcome() {
       DIVIDER,
       "",
       `  Tracks: ${providerLine}`,
-      `  Dashboard: http://localhost:7680`,
+      "  Dashboard: run `tokentracker serve` and open the link it prints",
       "",
     ].join("\n"),
   );
@@ -315,7 +323,7 @@ function renderLocalSuccess({ firstSync } = {}) {
 
   lines.push(
     "",
-    `  Dashboard: ${CYAN}http://localhost:7680${RESET}`,
+    `  Dashboard: run ${CYAN}tokentracker serve${RESET} and open the link it prints`,
     "",
   );
   process.stdout.write(lines.join("\n"));
@@ -343,11 +351,11 @@ function shouldUseBrowserAuth({ deviceToken, opts }) {
   return true;
 }
 
-async function buildDryRunSummary({ opts, home, trackerDir, notifyPath, runtime }) {
+async function buildDryRunSummary({ opts, home, trackerDir, notifyPath, runtime, hooksEnabled }) {
   const deviceToken = runtime?.deviceToken || null;
   const pendingBrowserAuth = shouldUseBrowserAuth({ deviceToken, opts });
   const context = buildIntegrationTargets({ home, trackerDir, notifyPath });
-  const summary = await previewIntegrations({ context });
+  const summary = hooksEnabled ? await previewIntegrations({ context }) : [HOOKS_OFF_SUMMARY];
   return { summary, pendingBrowserAuth, deviceToken };
 }
 
@@ -389,6 +397,7 @@ async function saveInitSettings({ configPath, opts, trackerDir }) {
     // rewriting it here would skip the historical replay permanently.
     baseUrl: opts.baseUrl || existingPlainConfig.baseUrl || DEFAULT_BASE_URL,
   };
+  if (opts.hooks) config.hooks = true;
   if (changedInstance || opts.dashboardUrl) {
     config.dashboardUrl = runtime.dashboardUrl;
   }
@@ -400,7 +409,7 @@ async function saveInitSettings({ configPath, opts, trackerDir }) {
 
   await writeFileAtomic(configPath, JSON.stringify(config, null, 2) + "\n", { mode: 0o600 });
   await chmod600IfPossible(configPath);
-  return { deviceToken, deviceId, installedAt };
+  return { deviceToken, deviceId, installedAt, hooksEnabled: config.hooks === true };
 }
 
 async function runSetup({
@@ -421,20 +430,22 @@ async function runSetup({
 
   // serve binds before setup. Resolve the latest selection inside the same
   // short lock as dashboard saves, never replaying the pre-install snapshot.
-  const { deviceToken, deviceId, installedAt } = await withJsonFileLock(
+  const { deviceToken, deviceId, installedAt, hooksEnabled } = await withJsonFileLock(
     configPath,
     () => saveInitSettings({ configPath, opts, trackerDir }),
   );
 
   await writeNotifyHandler({ trackerDir, notifyPath });
 
-  const summary = await applyIntegrationSetup({
-    home,
-    trackerDir,
-    notifyPath,
-    notifyOriginalPath,
-    dryRun: Boolean(opts.dryRun),
-  });
+  const summary = hooksEnabled
+    ? await applyIntegrationSetup({
+      home,
+      trackerDir,
+      notifyPath,
+      notifyOriginalPath,
+      dryRun: Boolean(opts.dryRun),
+    })
+    : [HOOKS_OFF_SUMMARY];
 
   return {
     summary,
@@ -554,6 +565,10 @@ async function repairRuntimeIntegrations({
   const paths = trackerDir && binDir ? { trackerDir, binDir } : await resolveTrackerPaths({ home });
   const resolvedTrackerDir = trackerDir || paths.trackerDir;
   const resolvedBinDir = binDir || paths.binDir;
+  const savedConfig = await readJsonStrict(path.join(resolvedTrackerDir, "config.json"));
+  if (savedConfig.status !== "ok" || savedConfig.value?.hooks !== true) {
+    return { notifyPath: null, integrations: {}, warnings: [], skippedReason: "hooks-off" };
+  }
   const notifyPath = await writeNotifyHandler({
     trackerDir: resolvedTrackerDir,
     binDir: resolvedBinDir,
@@ -1496,6 +1511,7 @@ function parseArgs(argv) {
     noOpen: false,
     yes: false,
     dryRun: false,
+    hooks: false,
   };
 
   for (let i = 0; i < argv.length; i++) {
@@ -1512,6 +1528,7 @@ function parseArgs(argv) {
     else if (a === "--no-open") out.noOpen = true;
     else if (a === "--yes") out.yes = true;
     else if (a === "--dry-run") out.dryRun = true;
+    else if (a === "--hooks") out.hooks = true;
     else throw new Error(`Unknown option: ${a}`);
   }
   return out;

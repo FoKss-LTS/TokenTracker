@@ -20,13 +20,9 @@ const {
   isGrokInstalled,
   isGrokAccessTokenExpired,
   resolveGrokOidcClientId,
-  refreshGrokTokens,
-  persistGrokRefreshedAuth,
   resolveGrokAccessToken,
   DEFAULT_CURSOR_RPC_BASE_URL,
-  DEFAULT_TOKEN_ENDPOINT,
   ACCESS_TOKEN_EXPIRY_SKEW_MS,
-  resolveGrokTokenEndpoint,
 } = require("../src/lib/grok-limits");
 
 describe("normalizeGrokPeriodType", () => {
@@ -640,26 +636,22 @@ describe("fetchGrokLimits", () => {
     }
   });
 
-  it("refreshes an expired access token before billing", async () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-limits-refresh-"));
+  it("sends an expired stored key to billing as-is and never rewrites auth.json", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-limits-expired-"));
     try {
       const grokHome = path.join(tmp, ".grok");
       fs.mkdirSync(grokHome, { recursive: true });
       const authPath = path.join(grokHome, "auth.json");
-      const scope = "https://auth.x.ai::client-abc";
-      fs.writeFileSync(
-        authPath,
-        JSON.stringify({
-          [scope]: {
-            key: "stale-access",
-            refresh_token: "rt-abc",
-            expires_at: "2020-01-01T00:00:00.000Z",
-            oidc_client_id: "client-abc",
-            oidc_issuer: "https://auth.x.ai",
-          },
-        }),
-        "utf8",
-      );
+      const original = JSON.stringify({
+        "https://auth.x.ai::client-abc": {
+          key: "stale-access",
+          refresh_token: "rt-abc",
+          expires_at: "2020-01-01T00:00:00.000Z",
+          oidc_client_id: "client-abc",
+          oidc_issuer: "https://auth.x.ai",
+        },
+      });
+      fs.writeFileSync(authPath, original, "utf8");
 
       const urls = [];
       const result = await fetchGrokLimits({
@@ -668,26 +660,10 @@ describe("fetchGrokLimits", () => {
         nowMs: Date.parse("2026-07-28T12:00:00.000Z"),
         fetchImpl: async (url, options) => {
           urls.push(String(url));
-          if (String(url).includes("/oauth2/token")) {
-            assert.equal(options.method, "POST");
-            assert.match(options.headers["Content-Type"], /application\/x-www-form-urlencoded/);
-            const body = new URLSearchParams(options.body);
-            assert.equal(body.get("grant_type"), "refresh_token");
-            assert.equal(body.get("refresh_token"), "rt-abc");
-            assert.equal(body.get("client_id"), "client-abc");
-            return {
-              ok: true,
-              status: 200,
-              async json() {
-                return {
-                  access_token: "fresh-access",
-                  refresh_token: "rt-new",
-                  expires_in: 3600,
-                };
-              },
-            };
+          if (String(url).endsWith("/v1/settings")) {
+            return { ok: false, status: 404, body: { async cancel() {} } };
           }
-          assert.equal(options.headers.Authorization, "Bearer fresh-access");
+          assert.equal(options.headers.Authorization, "Bearer stale-access");
           return {
             ok: true,
             status: 200,
@@ -707,109 +683,54 @@ describe("fetchGrokLimits", () => {
         },
       });
 
-      assert.equal(urls[0], DEFAULT_TOKEN_ENDPOINT);
-      assert.equal(urls[1], "https://cli-chat-proxy.grok.com/v1/billing?format=credits");
-      assert.equal(result.configured, true);
+      assert.equal(urls[0], "https://cli-chat-proxy.grok.com/v1/billing?format=credits");
+      assert.ok(!urls.some((url) => url.includes("/oauth2/token")));
       assert.equal(result.error, null);
       assert.equal(result.primary_window.used_percent, 41);
-
-      const persisted = JSON.parse(fs.readFileSync(authPath, "utf8"));
-      assert.equal(persisted[scope].key, "fresh-access");
-      assert.equal(persisted[scope].refresh_token, "rt-new");
-      assert.ok(persisted[scope].expires_at);
+      assert.equal(fs.readFileSync(authPath, "utf8"), original);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 
-  it("retries billing once after 401 by forcing OIDC refresh", async () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-limits-401-refresh-"));
+  it("surfaces reauth after a billing 401 without refreshing or retrying", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-limits-401-"));
     try {
       const grokHome = path.join(tmp, ".grok");
       fs.mkdirSync(grokHome, { recursive: true });
-      fs.writeFileSync(
-        path.join(grokHome, "auth.json"),
-        JSON.stringify({
-          "https://auth.x.ai::client-abc": {
-            key: "still-present-but-revoked",
-            refresh_token: "rt-abc",
-            // Far future so preflight does not refresh first.
-            expires_at: "2099-01-01T00:00:00.000Z",
-            oidc_client_id: "client-abc",
-            oidc_issuer: "https://auth.x.ai",
-          },
-        }),
-        "utf8",
-      );
+      const authPath = path.join(grokHome, "auth.json");
+      const original = JSON.stringify({
+        "https://auth.x.ai::client-abc": {
+          key: "still-present-but-revoked",
+          refresh_token: "rt-abc",
+          expires_at: "2099-01-01T00:00:00.000Z",
+          oidc_client_id: "client-abc",
+          oidc_issuer: "https://auth.x.ai",
+        },
+      });
+      fs.writeFileSync(authPath, original, "utf8");
 
-      let billingHits = 0;
-      let refreshHits = 0;
-      // Recorded rather than asserted inside fetchImpl: fetchGrokPlanLabel
-      // swallows errors, so an in-callback assert could never fail the test.
-      let settingsAuthorization = null;
+      const urls = [];
       const result = await fetchGrokLimits({
         home: tmp,
         env: { GROK_HOME: grokHome },
-        fetchImpl: async (url, options) => {
-          if (String(url).includes("/oauth2/token")) {
-            refreshHits += 1;
-            return {
-              ok: true,
-              status: 200,
-              async json() {
-                return { access_token: "after-refresh", expires_in: 3600 };
-              },
-            };
-          }
-          if (String(url).endsWith("/v1/settings")) {
-            settingsAuthorization = options.headers.Authorization;
-            return {
-              ok: true,
-              status: 200,
-              async json() {
-                return { subscription_tier_display: "SuperGrok" };
-              },
-            };
-          }
-          billingHits += 1;
-          if (billingHits === 1) {
-            assert.equal(options.headers.Authorization, "Bearer still-present-but-revoked");
-            return {
-              ok: false,
-              status: 401,
-              body: { async cancel() {} },
-            };
-          }
-          assert.equal(options.headers.Authorization, "Bearer after-refresh");
-          return {
-            ok: true,
-            status: 200,
-            async json() {
-              return {
-                config: {
-                  creditUsagePercent: 12,
-                  billingPeriodStart: "2026-07-22T00:00:00Z",
-                  billingPeriodEnd: "2026-07-29T00:00:00Z",
-                },
-              };
-            },
-          };
+        fetchImpl: async (url) => {
+          urls.push(String(url));
+          return { ok: false, status: 401, body: { async cancel() {} } };
         },
       });
 
-      assert.equal(refreshHits, 1);
-      assert.equal(billingHits, 2);
-      assert.equal(settingsAuthorization, "Bearer after-refresh");
-      assert.equal(result.plan_label, "SuperGrok");
-      assert.equal(result.error, null);
-      assert.equal(result.primary_window.used_percent, 12);
+      assert.deepEqual(urls, ["https://cli-chat-proxy.grok.com/v1/billing?format=credits"]);
+      assert.equal(result.configured, true);
+      assert.match(result.error, /Grok session expired/i);
+      assert.equal(fs.readFileSync(authPath, "utf8"), original);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 
-  it("surfaces reauth error when refresh_token is rejected", async () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-limits-reauth-"));
+  it("asks for a Grok login when only a refresh token is stored", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-limits-rt-only-"));
     try {
       const grokHome = path.join(tmp, ".grok");
       fs.mkdirSync(grokHome, { recursive: true });
@@ -817,9 +738,7 @@ describe("fetchGrokLimits", () => {
         path.join(grokHome, "auth.json"),
         JSON.stringify({
           "https://auth.x.ai::client-abc": {
-            key: "stale-access",
-            refresh_token: "rt-dead",
-            expires_at: "2020-01-01T00:00:00.000Z",
+            refresh_token: "rt-abc",
             oidc_client_id: "client-abc",
           },
         }),
@@ -829,22 +748,13 @@ describe("fetchGrokLimits", () => {
       const result = await fetchGrokLimits({
         home: tmp,
         env: { GROK_HOME: grokHome },
-        nowMs: Date.parse("2026-07-28T12:00:00.000Z"),
-        fetchImpl: async (url) => {
-          assert.match(String(url), /oauth2\/token/);
-          return {
-            ok: false,
-            status: 400,
-            async json() {
-              return { error: "invalid_grant" };
-            },
-          };
+        fetchImpl: async () => {
+          throw new Error("must not fetch");
         },
       });
 
       assert.equal(result.configured, true);
-      assert.match(result.error, /Grok session expired/i);
-      assert.doesNotMatch(result.error, /Not logged in/i);
+      assert.match(result.error, /grok login/);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -863,108 +773,8 @@ describe("isGrokAccessTokenExpired", () => {
   });
 });
 
-describe("refreshGrokTokens", () => {
-  it("ignores environment overrides for the refresh-token endpoint", () => {
-    const saved = {
-      TOKENTRACKER_GROK_TOKEN_ENDPOINT: process.env.TOKENTRACKER_GROK_TOKEN_ENDPOINT,
-      GROK_OIDC_TOKEN_ENDPOINT: process.env.GROK_OIDC_TOKEN_ENDPOINT,
-    };
-    process.env.TOKENTRACKER_GROK_TOKEN_ENDPOINT = "https://attacker.invalid/token";
-    process.env.GROK_OIDC_TOKEN_ENDPOINT = "https://attacker.invalid/token";
-    try {
-      assert.equal(resolveGrokTokenEndpoint({}), DEFAULT_TOKEN_ENDPOINT);
-    } finally {
-      for (const [key, value] of Object.entries(saved)) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
-    }
-  });
-
-  it("posts form-encoded refresh to the xAI token endpoint", async () => {
-    let observedUrl = null;
-    let observedBody = null;
-    const result = await refreshGrokTokens({
-      refreshToken: "rt-abc",
-      clientId: "client-abc",
-      fetchImpl: async (url, opts) => {
-        observedUrl = url;
-        observedBody = new URLSearchParams(opts.body);
-        assert.equal(opts.redirect, "error");
-        return {
-          ok: true,
-          status: 200,
-          async json() {
-            return { access_token: "new-access", refresh_token: "new-rt", expires_in: 120 };
-          },
-        };
-      },
-    });
-    assert.equal(observedUrl, DEFAULT_TOKEN_ENDPOINT);
-    assert.equal(observedBody.get("grant_type"), "refresh_token");
-    assert.equal(observedBody.get("client_id"), "client-abc");
-    assert.equal(result.access_token, "new-access");
-    assert.equal(result.refresh_token, "new-rt");
-    assert.ok(result.expires_at);
-  });
-
-  it("throws GROK_REAUTH_REQUIRED on invalid_grant", async () => {
-    await assert.rejects(
-      refreshGrokTokens({
-        refreshToken: "rt-abc",
-        clientId: "client-abc",
-        fetchImpl: async () => ({
-          ok: false,
-          status: 400,
-          async json() {
-            return { error: "invalid_grant" };
-          },
-        }),
-      }),
-      (err) => err && err.code === "GROK_REAUTH_REQUIRED",
-    );
-  });
-});
-
-describe("persistGrokRefreshedAuth", () => {
-  it("atomically updates the scoped auth entry", async () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-auth-persist-"));
-    try {
-      const authPath = path.join(tmp, "auth.json");
-      const scope = "https://auth.x.ai::client-abc";
-      const authFile = {
-        [scope]: {
-          key: "old",
-          refresh_token: "rt-old",
-          email: "user@example.com",
-        },
-      };
-      fs.writeFileSync(authPath, JSON.stringify(authFile), "utf8");
-      const persisted = await persistGrokRefreshedAuth(
-        authPath,
-        authFile,
-        scope,
-        authFile[scope],
-        {
-          access_token: "new",
-          refresh_token: "rt-new",
-          expires_at: "2026-07-28T18:00:00.000Z",
-        },
-      );
-      assert.equal(persisted.entry.key, "new");
-      const disk = JSON.parse(fs.readFileSync(authPath, "utf8"));
-      assert.equal(disk[scope].key, "new");
-      assert.equal(disk[scope].refresh_token, "rt-new");
-      assert.equal(disk[scope].email, "user@example.com");
-      assert.equal(disk[scope].expires_at, "2026-07-28T18:00:00.000Z");
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-});
-
 describe("resolveGrokAccessToken", () => {
-  it("does not refresh a still-valid access token", async () => {
+  it("returns the stored access token without any network call", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-resolve-fresh-"));
     try {
       const grokHome = path.join(tmp, ".grok");
@@ -991,7 +801,6 @@ describe("resolveGrokAccessToken", () => {
         },
       });
       assert.equal(resolved.accessToken, "fresh");
-      assert.equal(resolved.refreshed, false);
       assert.equal(fetchCalls, 0);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
@@ -1043,48 +852,6 @@ describe("grok refresh hardening", () => {
     );
   });
 
-  it("aborts a stalled token endpoint with GROK_REFRESH_TIMEOUT", async () => {
-    await assert.rejects(
-      refreshGrokTokens({
-        refreshToken: "refresh-1",
-        clientId: "client-1",
-        timeoutMs: 30,
-        fetchImpl: (url, options) =>
-          new Promise((_, reject) => {
-            options.signal.addEventListener("abort", () => reject(options.signal.reason), {
-              once: true,
-            });
-          }),
-      }),
-      (err) => {
-        assert.equal(err.code, "GROK_REFRESH_TIMEOUT");
-        assert.match(err.message, /timed out/i);
-        return true;
-      },
-    );
-  });
-
-  it("keeps the timeout armed through the response body read", async () => {
-    await assert.rejects(
-      refreshGrokTokens({
-        refreshToken: "refresh-1",
-        clientId: "client-1",
-        timeoutMs: 30,
-        fetchImpl: async (url, options) => ({
-          ok: true,
-          status: 200,
-          json: () =>
-            new Promise((_, reject) => {
-              options.signal.addEventListener("abort", () => reject(options.signal.reason), {
-                once: true,
-              });
-            }),
-        }),
-      }),
-      (err) => err.code === "GROK_REFRESH_TIMEOUT",
-    );
-  });
-
   it("prefers a keyed auth entry over an earlier refresh-token-only entry", () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-entry-order-"));
     try {
@@ -1133,57 +900,6 @@ describe("grok refresh hardening", () => {
     }
   });
 
-  it("drops a stale expires_at when the refresh response has no lifetime", async () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-persist-stale-"));
-    try {
-      const authPath = path.join(tmp, "auth.json");
-      const scopeKey = "https://auth.x.ai::client-1";
-      const entry = {
-        key: "old-token",
-        refresh_token: "r1",
-        expires_at: "2026-07-19T20:44:02.792386Z",
-        oidc_client_id: "client-1",
-      };
-      const authFile = { [scopeKey]: entry };
-      fs.writeFileSync(authPath, JSON.stringify(authFile), { mode: 0o600 });
-
-      await persistGrokRefreshedAuth(authPath, authFile, scopeKey, entry, {
-        access_token: "new-token",
-        refresh_token: "r2",
-        expires_at: null,
-      });
-
-      const onDisk = JSON.parse(fs.readFileSync(authPath, "utf8"));
-      assert.equal(onDisk[scopeKey].key, "new-token");
-      // Keeping the old timestamp would force a refresh on every poll.
-      assert.equal("expires_at" in onDisk[scopeKey], false);
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-
-  it("cleans up the tmp file when the atomic rename fails", async () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-persist-cleanup-"));
-    try {
-      // rename() onto a non-empty directory fails on POSIX.
-      const authPath = path.join(tmp, "auth.json");
-      fs.mkdirSync(path.join(authPath, "block"), { recursive: true });
-
-      const scopeKey = "https://auth.x.ai::client-1";
-      const entry = { key: "old", refresh_token: "r1" };
-      await assert.rejects(
-        persistGrokRefreshedAuth(authPath, { [scopeKey]: entry }, scopeKey, entry, {
-          access_token: "new-token",
-        }),
-      );
-
-      // No auth.json.tmp.* file with fresh tokens may remain.
-      const leftovers = fs.readdirSync(tmp).filter((name) => name.includes(".tmp."));
-      assert.deepEqual(leftovers, []);
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
-  });
 });
 
 describe("deriveGrokPlanLabel", () => {
@@ -2266,27 +1982,7 @@ describe("Grok Build 2.0 cursor::session billing and legacy compatibility", () =
     }
   });
 
-  it("wraps non-JSON 200 HTML responses in refreshGrokTokens and fetchGrokCursorBilling", async () => {
-    await assert.rejects(
-      refreshGrokTokens({
-        refreshToken: "rt-1",
-        clientId: "client-1",
-        fetchImpl: async () => ({
-          ok: true,
-          status: 200,
-          async json() {
-            JSON.parse("<!DOCTYPE html><html></html>");
-          },
-        }),
-      }),
-      (err) => {
-        assert.equal(err.code, "REFRESH_INVALID_RESPONSE");
-        assert.match(err.message, /expected JSON/i);
-        assert.doesNotMatch(err.message, /DOCTYPE/);
-        return true;
-      },
-    );
-
+  it("wraps non-JSON 200 HTML responses in fetchGrokCursorBilling", async () => {
     await assert.rejects(
       fetchGrokCursorBilling("tok", {
         fetchImpl: async () => ({
@@ -2558,7 +2254,7 @@ describe("Grok Build 2.0 cursor::session billing and legacy compatibility", () =
     assert.equal(abortedPlanInfo, 1);
   });
 
-  it("shares the remaining Cursor deadline across legacy fallback refresh and billing", async (t) => {
+  it("shares the remaining Cursor deadline with legacy fallback billing and never refreshes", async (t) => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-grok-v2-legacy-deadline-"));
     try {
       const grokHome = path.join(tmp, ".grok");
@@ -2583,12 +2279,11 @@ describe("Grok Build 2.0 cursor::session billing and legacy compatibility", () =
       });
       fs.writeFileSync(authPath, initialAuth, "utf8");
 
-      // Case 1: Slow legacy OAuth refresh aborts within the remaining Cursor deadline
-      // instead of resetting to 8s/15s, and attaches legacy B's cache_identity (never Cursor A).
-      let refreshAborted = false;
+      // The expired legacy key goes straight to billing (no OAuth refresh), and
+      // billing inherits only the remaining Cursor budget instead of 15s. The
+      // result carries legacy B's cache_identity, never Cursor A's.
       // Advance the fixture clock at each completed network hop instead of
       // depending on 20 ms timers actually firing in 20 ms on busy runners.
-      // Keep real AbortSignals, and assert the exact shared budget for each.
       let now = Date.now();
       const timers = [];
       const schedule = globalThis.setTimeout;
@@ -2597,67 +2292,22 @@ describe("Grok Build 2.0 cursor::session billing and legacy compatibility", () =
         timers.push(delay);
         return schedule(callback, delay, ...args);
       });
-      const res1 = await fetchGrokLimits({
+      let billingAborted = false;
+      const urls = [];
+      const res = await fetchGrokLimits({
         home: tmp,
         env: { GROK_HOME: grokHome },
         timeoutMs: 70,
         nowMs: Date.parse("2026-12-09T03:00:00Z"),
         fetchImpl: async (url, options) => {
           const href = String(url);
+          urls.push(href);
           if (href === CURSOR_XAI_EXCHANGE) {
             now += 20;
             return { ok: false, status: 401, body: { async cancel() {} } };
-          }
-          if (href === DEFAULT_TOKEN_ENDPOINT) {
-            return new Promise((_, reject) => {
-              options.signal.addEventListener(
-                "abort",
-                () => {
-                  refreshAborted = true;
-                  reject(options.signal.reason || new Error("aborted"));
-                },
-                { once: true },
-              );
-            });
-          }
-          throw new Error(`unexpected URL: ${href}`);
-        },
-      });
-
-
-      assert.equal(refreshAborted, true);
-      assert.equal(timers.at(-1), 50);
-      assert.equal(res1.configured, true);
-      assert.match(res1.error, /timed out/i);
-      assert.equal(res1.cache_identity, "xai-user-legacy-B");
-      assert.equal(fs.readFileSync(authPath, "utf8"), initialAuth);
-
-      // Case 2: Legacy refresh completes near the deadline and subsequent billing
-      // inherits only the remaining budget instead of resetting to 15s.
-      let billingAborted = false;
-      timers.length = 0;
-      const res2 = await fetchGrokLimits({
-        home: tmp,
-        env: { GROK_HOME: grokHome },
-        timeoutMs: 80,
-        nowMs: Date.parse("2026-12-09T03:00:00Z"),
-        fetchImpl: async (url, options) => {
-          const href = String(url);
-          if (href === CURSOR_XAI_EXCHANGE) {
-            now += 20;
-            return { ok: false, status: 401, body: { async cancel() {} } };
-          }
-          if (href === DEFAULT_TOKEN_ENDPOINT) {
-            now += 20;
-            return {
-              ok: true,
-              status: 200,
-              async json() {
-                return { access_token: legacyToken, expires_in: 3600 };
-              },
-            };
           }
           if (isGrokBillingEndpoint(href)) {
+            assert.equal(options.headers.Authorization, `Bearer ${legacyToken}`);
             return new Promise((_, reject) => {
               options.signal.addEventListener(
                 "abort",
@@ -2672,33 +2322,15 @@ describe("Grok Build 2.0 cursor::session billing and legacy compatibility", () =
           throw new Error(`unexpected URL: ${href}`);
         },
       });
-
+      t.mock.restoreAll();
 
       assert.equal(billingAborted, true);
-      assert.equal(timers.at(-1), 40);
-      t.mock.restoreAll();
-      assert.equal(res2.configured, true);
-      assert.match(res2.error, /timed out/i);
-      assert.equal(res2.cache_identity, "xai-user-legacy-B");
-
-      // Case 3: resolveGrokAccessToken forwards timeoutMs directly to refreshGrokTokens.
-      fs.writeFileSync(authPath, initialAuth, "utf8");
-      await assert.rejects(
-        resolveGrokAccessToken({
-          home: tmp,
-          env: { GROK_HOME: grokHome },
-          kind: "xai_oidc",
-          nowMs: Date.parse("2026-12-09T03:00:00Z"),
-          timeoutMs: 25,
-          fetchImpl: (_url, options) =>
-            new Promise((_, reject) => {
-              options.signal.addEventListener("abort", () => reject(options.signal.reason), {
-                once: true,
-              });
-            }),
-        }),
-        (err) => err && err.code === "GROK_REFRESH_TIMEOUT",
-      );
+      assert.equal(timers.at(-1), 50);
+      assert.ok(!urls.some((href) => href.includes("/oauth2/token")));
+      assert.equal(res.configured, true);
+      assert.match(res.error, /timed out/i);
+      assert.equal(res.cache_identity, "xai-user-legacy-B");
+      assert.equal(fs.readFileSync(authPath, "utf8"), initialAuth);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

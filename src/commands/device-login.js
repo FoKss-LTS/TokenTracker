@@ -78,7 +78,7 @@ async function cmdDeviceLogin(argv = [], options = {}) {
   }));
   const baseUrl = runtime.baseUrl;
 
-  const clientInfo = `${os.platform()}-${os.arch()} ${os.hostname()}`;
+  const clientInfo = `${os.platform()}-${os.arch()}`;
   // Same machineId the local API serves to the dashboard — both login paths
   // must resolve to the SAME cloud device row for this machine.
   const { getOrCreateMachineId } = require("../lib/local-api");

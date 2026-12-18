@@ -59,8 +59,7 @@ internal sealed class ServerManager : IDisposable
     // env (HTTP_PROXY) proxy: a VPN/proxy user with no loopback bypass would otherwise have
     // the health check routed through the proxy, which can't reach the local server — the
     // app then thinks startup failed even though the server is up. UseProxy=false = direct.
-    private static readonly HttpClient Http =
-        new(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(3) };
+    private static readonly HttpClient Http = LocalAuth.CreateLoopbackClient(TimeSpan.FromSeconds(3));
 
     // The local API owns its configured network timeouts (which may be
     // unbounded) and answers a sync request within its 120s wait window (the
@@ -68,8 +67,7 @@ internal sealed class ServerManager : IDisposable
     // native timeout that could release the single-flight slot while the
     // server is still publishing; shutdown cancels this request and kills the
     // server/child process instead.
-    private static readonly HttpClient LocalSyncHttp =
-        new(new HttpClientHandler { UseProxy = false }) { Timeout = Timeout.InfiniteTimeSpan };
+    private static readonly HttpClient LocalSyncHttp = LocalAuth.CreateLoopbackClient(Timeout.InfiniteTimeSpan);
 
     // An unbounded client timeout still needs a ceiling on the single-flight
     // slot.  A loopback read can hang forever when the socket dies without an
@@ -696,9 +694,11 @@ internal sealed class ServerManager : IDisposable
         // The tray host owns the five-minute background sync timer and receives
         // completion events for the UI. Disable the embedded server's own
         // one-minute fallback to avoid sync.lock contention and stale totals.
-        if (!forceNativeOnlyWslMode && args.Length > 0 &&
-            string.Equals(args[0], "serve", StringComparison.OrdinalIgnoreCase))
+        var isServe = args.Length > 0 && string.Equals(args[0], "serve", StringComparison.OrdinalIgnoreCase);
+        if (!forceNativeOnlyWslMode && isServe)
             psi.Environment["TOKENTRACKER_NATIVE_SYNC_OWNER"] = "windows-host";
+        if (isServe)
+            psi.Environment[LocalAuth.EnvironmentVariable] = LocalAuth.Token;
         if (forceNativeOnlyWslMode)
             psi.Environment["TOKENTRACKER_WSL_MODE"] = "native-only";
 

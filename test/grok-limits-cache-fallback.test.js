@@ -184,7 +184,7 @@ describe("Grok limits disk-cache fallback", () => {
       // The cache file is on disk, but a 401 means re-login and must surface.
       assert.equal(
         rejected.grok.error,
-        "Not logged in to Grok Build. Run `grok login` in Terminal to authenticate.",
+        "Grok session expired. Run `grok login` in Terminal to re-authenticate.",
       );
       assert.notEqual(rejected.grok.stale, true);
       assert.equal(rejected.grok.primary_window, undefined);
@@ -591,7 +591,7 @@ describe("Grok limits disk-cache fallback", () => {
 
     const legacyVariants = [
       {
-        name: "opaque legacy token whose refresh returns 500",
+        name: "expired opaque legacy token",
         legacyEntry: {
           key: "opaque-legacy-token",
           refresh_token: "xai-rt",
@@ -601,7 +601,7 @@ describe("Grok limits disk-cache fallback", () => {
         },
       },
       {
-        name: "JWT legacy account B whose refresh returns 500",
+        name: "expired JWT legacy account B",
         legacyEntry: {
           key: subjectToken("xai-user-beta"),
           refresh_token: "xai-rt",
@@ -611,7 +611,7 @@ describe("Grok limits disk-cache fallback", () => {
         },
       },
       {
-        name: "refresh-only legacy entry (no key) whose refresh returns 500",
+        name: "refresh-only legacy entry (no key)",
         legacyEntry: {
           refresh_token: "xai-rt",
           oidc_issuer: "https://auth.x.ai",
@@ -656,19 +656,21 @@ describe("Grok limits disk-cache fallback", () => {
         });
 
         resetUsageLimitsCache();
+        const requested = [];
         const result = await getUsageLimits(
           baseOptions(home, {
             fetchImpl: (url) => {
               const href = String(url);
+              requested.push(href);
               if (href === exchangeUrl) return Promise.resolve(errorResponse(401));
-              if (href === tokenEndpoint) return Promise.resolve(errorResponse(500));
               return Promise.resolve(errorResponse(500));
             },
           }),
         );
 
         assert.equal(result.grok.configured, true, variant.name);
-        assert.match(result.grok.error || "", /Grok token refresh failed: HTTP 500/, variant.name);
+        assert.ok(result.grok.error, variant.name);
+        assert.equal(requested.includes(tokenEndpoint), false, `${variant.name}: must not refresh`);
         assert.notEqual(result.grok.stale, true, `${variant.name}: must not serve revoked Cursor A cache`);
         assert.equal(result.grok.primary_window, undefined, variant.name);
       } finally {
@@ -717,8 +719,7 @@ describe("Grok limits disk-cache fallback", () => {
           providerTimeoutMs: 100,
           fetchImpl: async (url) => {
             if (url === "https://api2.cursor.sh/auth/grok-build-xai-token") return errorResponse(401);
-            if (url === "https://auth.x.ai/oauth2/token") return new Promise(() => {});
-            return errorResponse(500);
+            return new Promise(() => {});
           },
         }));
         if (identity === "cursor-A") {

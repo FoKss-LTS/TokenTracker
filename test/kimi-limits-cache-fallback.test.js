@@ -173,16 +173,16 @@ describe("Kimi limits disk-cache fallback", () => {
       }));
       resetUsageLimitsCache();
 
-      // An expired access token sends the fetcher into the refresh flow; a 401
-      // there means the login is gone and must surface instead of stale bars.
+      // An expired access token means Kimi must renew its own login; that
+      // must surface instead of stale bars.
       writeKimiProfile(home, MAINLAND, { expiresAt: 1 });
       const expired = await getUsageLimits(baseOptions(home, {
         fetchImpl: kimiFetchImpl(profile, {
-          refresh: () => errorResponse(401),
+          refresh: () => { throw new Error("must not refresh"); },
           usage: () => errorResponse(500),
         }),
       }));
-      assert.equal(expired.kimi.error, "Not logged in to Kimi. Run 'kimi' in Terminal to authenticate.");
+      assert.equal(expired.kimi.error, "Kimi login expired. Run 'kimi' in Terminal to renew it.");
       assert.notEqual(expired.kimi.stale, true);
       assert.equal(expired.kimi.primary_window, undefined);
       assert.ok(!("auth_error" in expired.kimi), "internal auth marker must not reach the payload");
@@ -205,7 +205,7 @@ describe("Kimi limits disk-cache fallback", () => {
       const expired = await getUsageLimits(baseOptions(home, {
         fetchImpl: kimiFetchImpl(profile, { usage: () => errorResponse(401) }),
       }));
-      assert.equal(expired.kimi.error, "token_expired");
+      assert.equal(expired.kimi.error, "Kimi login expired. Run 'kimi' in Terminal to renew it.");
       assert.notEqual(expired.kimi.stale, true);
     } finally {
       resetUsageLimitsCache();

@@ -113,6 +113,7 @@ export function MenuBarSection() {
   const confettiOnReset = settings?.confettiOnReset !== false;
   const launchAtLoginSupported = settings?.launchAtLoginSupported !== false;
   const launchSilentlySupported = settings?.launchSilentlySupported !== false;
+  const updatesSupported = settings?.updatesSupported !== false;
   const autoUpdateEnabled = settings?.autoUpdateEnabled !== false;
   const openAfterUpdate = Boolean(settings?.openAfterUpdate);
   const openAfterUpdateSupported = settings?.openAfterUpdateSupported === true;
@@ -208,21 +209,23 @@ export function MenuBarSection() {
           </Button>
         }
       />
-      <SettingsRow
-        label={copy("settings.menubar.autoUpdate")}
-        hint={
-          isWindows
-            ? copy("settings.menubar.autoUpdateHintWindows")
-            : copy("settings.menubar.autoUpdateHint")
-        }
-        control={
-          <ToggleSwitch
-            checked={autoUpdateEnabled}
-            onChange={() => setSetting("autoUpdateEnabled", !autoUpdateEnabled)}
-            ariaLabel={copy("settings.menubar.autoUpdate")}
-          />
-        }
-      />
+      {updatesSupported ? (
+        <SettingsRow
+          label={copy("settings.menubar.autoUpdate")}
+          hint={
+            isWindows
+              ? copy("settings.menubar.autoUpdateHintWindows")
+              : copy("settings.menubar.autoUpdateHint")
+          }
+          control={
+            <ToggleSwitch
+              checked={autoUpdateEnabled}
+              onChange={() => setSetting("autoUpdateEnabled", !autoUpdateEnabled)}
+              ariaLabel={copy("settings.menubar.autoUpdate")}
+            />
+          }
+        />
+      ) : null}
       {openAfterUpdateSupported ? (
         <SettingsRow
           label={copy("settings.menubar.openAfterUpdate")}
@@ -236,22 +239,24 @@ export function MenuBarSection() {
           }
         />
       ) : null}
-      <SettingsRow
-        label={copy("settings.menubar.updates")}
-        hint={updateStatus || undefined}
-        control={
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => runAction("checkForUpdates")}
-            disabled={updateBusy}
-            className="gap-1.5"
-          >
-            <Download className="h-3.5 w-3.5" aria-hidden />
-            <span>{copy("settings.menubar.checkUpdates")}</span>
-          </Button>
-        }
-      />
+      {updatesSupported ? (
+        <SettingsRow
+          label={copy("settings.menubar.updates")}
+          hint={updateStatus || undefined}
+          control={
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => runAction("checkForUpdates")}
+              disabled={updateBusy}
+              className="gap-1.5"
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden />
+              <span>{copy("settings.menubar.checkUpdates")}</span>
+            </Button>
+          }
+        />
+      ) : null}
       <SettingsRow
         label={copy("settings.menubar.releaseNotes")}
         hint={copy("settings.menubar.releaseNotesHint")}

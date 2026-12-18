@@ -36,8 +36,7 @@ internal sealed class UsagePoller : IDisposable
 
     // Local server only (127.0.0.1) — never route through a system/env proxy, or a
     // VPN/proxy user without a loopback bypass can't reach it (see ServerManager.Http).
-    private static readonly HttpClient Http =
-        new(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(6) };
+    private static readonly HttpClient Http = LocalAuth.CreateLoopbackClient(TimeSpan.FromSeconds(6));
     private static readonly IReadOnlyList<TopModelStat> NoModels = Array.Empty<TopModelStat>();
     // Cross-device ("account") aggregate request flag; the local server decides
     // whether to serve it (signed in + cloud sync on) or local data, keeping the

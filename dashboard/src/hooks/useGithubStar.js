@@ -310,7 +310,7 @@ export function useGithubStar(repo = DEFAULT_REPO, { checkScreenshotCapture = fa
 
   const handleStarClick = useCallback(
     (event) => {
-      // The status request can take a few seconds (`gh auth token` plus GitHub).
+      // The status request can take a few seconds on a slow GitHub response.
       // Hold the click until it returns, otherwise the first tap only opens the repo.
       if (!readyRef.current && repo === DEFAULT_REPO) {
         event.preventDefault();

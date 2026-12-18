@@ -97,7 +97,7 @@ test("Windows background sync cannot hold the single-flight slot forever", () =>
   // the "Sync Now" menu item while `tracker sync` in a terminal still works.
   assert.match(
     source,
-    /Timeout = Timeout\.InfiniteTimeSpan/,
+    /LocalSyncHttp = LocalAuth\.CreateLoopbackClient\(Timeout\.InfiniteTimeSpan\)/,
     "the local API still owns the sync budget; do not add a finite client timeout",
   );
   assert.match(

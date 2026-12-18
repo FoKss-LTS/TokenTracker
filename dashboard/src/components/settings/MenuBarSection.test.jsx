@@ -32,6 +32,10 @@ vi.mock("../../lib/copy", () => ({
   copy: (key) => key,
 }));
 
+vi.mock("../../hooks/useLocale.js", () => ({
+  useLocale: () => ({ resolvedLocale: "en" }),
+}));
+
 describe("MenuBarSection limit-reset feedback", () => {
   beforeEach(() => {
     nativeSettingsMock.setSetting.mockReset();
@@ -124,6 +128,30 @@ describe("MenuBarSection limit-reset feedback", () => {
       // The launch-at-login gate is independent and stays visible.
       expect(
         screen.getByRole("switch", { name: "settings.menubar.launchAtLogin" }),
+      ).toBeInTheDocument();
+    } finally {
+      nativeSettingsMock.settings = original;
+    }
+  });
+
+  it("hides automatic updates and manual checks when the host has no updater", () => {
+    const original = nativeSettingsMock.settings;
+    nativeSettingsMock.settings = { ...original, updatesSupported: false };
+    try {
+      render(
+        <MemoryRouter>
+          <MenuBarSection />
+        </MemoryRouter>,
+      );
+
+      expect(
+        screen.queryByRole("switch", { name: "settings.menubar.autoUpdate" }),
+      ).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: /settings\.menubar\.checkUpdates/ }),
+      ).toBeNull();
+      expect(
+        screen.getByRole("button", { name: /settings\.menubar\.recentUpdates/ }),
       ).toBeInTheDocument();
     } finally {
       nativeSettingsMock.settings = original;

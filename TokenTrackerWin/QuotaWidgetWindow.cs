@@ -390,7 +390,10 @@ internal sealed class QuotaWidgetWindow : Window
     {
         if (!_closed && _settings.Enabled && _view?.CoreWebView2 is { } core
             && _server.Status == ServerManager.ServerStatus.Running)
+        {
+            LocalAuth.ApplyCookie(core, _server.BaseUrl);
             core.Navigate(_server.BaseUrl + "/quota.html?app=1");
+        }
     }
 
     private void PushContext()
