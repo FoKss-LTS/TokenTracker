@@ -228,6 +228,20 @@ test("empty in-memory relay cookies do not wipe an existing on-disk session file
   });
 });
 
+test("a signed-out dashboard refresh is answered locally without contacting the backend", async () => {
+  await withTempHome(async (home) => {
+    let calls = 0;
+    globalThis.fetch = async () => { calls += 1; return new Response("{}", { status: 200 }); };
+    const handler = createLocalApiHandler({ queuePath: path.join(home, ".tokentracker", "tracker", "queue.jsonl") });
+    const res = createResponse();
+
+    assert.equal(await handler(createRequest({ headers: {} }), res, new URL("http://localhost/api/auth/refresh")), true);
+
+    assert.equal(res.statusCode, 401);
+    assert.equal(calls, 0);
+  });
+});
+
 test("refresh requests without browser auth context use the persisted refresh token fallback", async () => {
   await withTempHome(async (home) => {
     const cookiePath = getCookiePath(home);

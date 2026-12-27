@@ -220,7 +220,7 @@ describe("App deferred dashboard preload", () => {
     });
   });
 
-  it("uses local dashboard access for leaderboard state preload eligibility", async () => {
+  it("does not ask the cloud for the leaderboard while the local dashboard is signed out", async () => {
     const user = userEvent.setup();
     insforgeMock.signedIn = false;
     insforgeMock.user = null;
@@ -232,18 +232,11 @@ describe("App deferred dashboard preload", () => {
 
     await waitFor(() => {
       expect(preloadDashboardPageResources).toHaveBeenCalledTimes(1);
-      expect(preloadLeaderboardDefaultState).toHaveBeenCalledWith({
-        accessMode: "local",
-        baseUrl: "https://edge.example",
-        mockEnabled: false,
-        signedIn: true,
-        authLoading: false,
-        userId: null,
-      });
     });
+    expect(preloadLeaderboardDefaultState).not.toHaveBeenCalled();
   });
 
-  it("preloads again when the leaderboard auth context changes", async () => {
+  it("preloads the leaderboard once the user signs in", async () => {
     const user = userEvent.setup();
     insforgeMock.signedIn = false;
     insforgeMock.user = null;
@@ -252,17 +245,8 @@ describe("App deferred dashboard preload", () => {
     expect(await screen.findByText(TEXT.dashboard)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: TEXT.reveal }));
 
-    await waitFor(() => {
-      expect(preloadLeaderboardDefaultState).toHaveBeenCalledTimes(1);
-      expect(preloadLeaderboardDefaultState).toHaveBeenLastCalledWith({
-        accessMode: "local",
-        baseUrl: "https://edge.example",
-        mockEnabled: false,
-        signedIn: true,
-        authLoading: false,
-        userId: null,
-      });
-    });
+    await waitFor(() => expect(preloadDashboardPageResources).toHaveBeenCalledTimes(1));
+    expect(preloadLeaderboardDefaultState).not.toHaveBeenCalled();
 
     insforgeMock.signedIn = true;
     insforgeMock.user = { id: "user-cloud" };
@@ -273,7 +257,7 @@ describe("App deferred dashboard preload", () => {
     );
 
     await waitFor(() => {
-      expect(preloadLeaderboardDefaultState).toHaveBeenCalledTimes(2);
+      expect(preloadLeaderboardDefaultState).toHaveBeenCalledTimes(1);
       expect(preloadLeaderboardDefaultState).toHaveBeenLastCalledWith({
         accessMode: "cloud",
         baseUrl: "https://edge.example",

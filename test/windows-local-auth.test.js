@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 
@@ -49,6 +50,32 @@ test("server CLI strips the access key from its environment and validates its sh
 
   assert.equal(resolveLocalAuth({ TOKENTRACKER_APP_SHELL: "macos" }).required, false);
   assert.equal(resolveLocalAuth({ TOKENTRACKER_APP_SHELL: "linux" }).required, false);
+});
+
+test("the access key is not printed when a desktop host supplied it", async (t) => {
+  const cp = require("node:child_process");
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tt-key-log-"));
+  const token = "b".repeat(64);
+  const child = cp.spawn(process.execPath, [path.join(repoRoot, "bin", "tracker.js"), "serve", "--no-sync", "--no-open"], {
+    env: { ...process.env, HOME: home, USERPROFILE: home, TOKENTRACKER_LOCAL_AUTH_TOKEN: token, TOKENTRACKER_APP_SHELL: "windows" },
+  });
+  t.after(async () => {
+    if (child.exitCode === null) { child.kill(); await new Promise((resolve) => child.once("exit", resolve)); }
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+  });
+  let output = "";
+  await new Promise((resolve, reject) => {
+    const read = (chunk) => { output += chunk; if (output.includes("Press Ctrl+C")) resolve(); };
+    child.stdout.on("data", read);
+    child.stderr.on("data", read);
+    child.once("exit", (code) => reject(new Error(`serve exited with ${code}: ${output}`)));
+  });
+  assert.match(output, /dashboard running at/);
+  assert.equal(output.includes(token), false);
+});
+
+test("the dashboard page loads no images from other sites", () => {
+  assert.doesNotMatch(read("dashboard/index.html"), /<img[^>]+src="https?:/);
 });
 
 test("access-link redirect only follows same-origin paths", () => {

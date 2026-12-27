@@ -2968,6 +2968,15 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         const hasCsrfHeader = typeof proxyHeaders["x-csrf-token"] === "string" && proxyHeaders["x-csrf-token"].trim().length > 0;
         const relayCsrfToken = getRelayCookieValue(csrfRelayCookieName);
         const relayRefreshToken = getRelayCookieValue("insforge_refresh_token", { decode: true });
+        // Without any stored session the backend can only answer 401, so a
+        // signed-out dashboard does not contact it on every open.
+        if (
+          p === "/api/auth/refresh" && !url.search && relayCookies.size === 0 && !req.headers.authorization
+          && !Number(req.headers["content-length"]) && !req.headers["transfer-encoding"]
+        ) {
+          json(res, { error: "AUTH_UNAUTHORIZED", message: "Not signed in" }, 401);
+          return true;
+        }
         // Issue #1074: the backend rotates refresh tokens, but this proxy and
         // `mintAccessToken` used to POST the same token independently. A page
         // refresh concurrent with a background account read then consumed the

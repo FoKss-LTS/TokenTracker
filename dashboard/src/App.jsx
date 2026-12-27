@@ -198,6 +198,8 @@ export default function App() {
   const tryPreloadLeaderboardDefaultState = useCallback(() => {
     if (!dashboardMainContentVisibleRef.current) return;
     if (!mockEnabled && insforge.loading) return;
+    // The leaderboard lives in the cloud: signed out, only opening its page may ask for it.
+    if (isLocalMode && !mockEnabled && !cloudAuthSignedIn && !isLeaderboardPath) return;
     if (!mockEnabled && !signedIn) return;
     const preloadOptions = {
       accessMode: leaderboardAccessMode,
@@ -215,6 +217,8 @@ export default function App() {
     cloudAuthSignedIn,
     insforge.loading,
     insforge.user?.id,
+    isLeaderboardPath,
+    isLocalMode,
     leaderboardAccessMode,
     mockEnabled,
     signedIn,

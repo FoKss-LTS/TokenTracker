@@ -136,6 +136,8 @@ async function cmdServe(argv) {
   }
 
   // 3. Create handler
+  // A desktop host brings its own key and logs this process's output, so the key must not be printed.
+  const hostHoldsKey = isValidLocalAuthToken(process.env[LOCAL_AUTH_ENV]);
   const localAuth = resolveLocalAuth();
   const handleApi = createLocalApiHandler({
     queuePath,
@@ -246,9 +248,9 @@ async function cmdServe(argv) {
         "",
         `  tokentracker dashboard running at:`,
         "",
-        `    ${url}`,
+        `    ${hostHoldsKey ? getLocalServerUrl(port) : url}`,
         "",
-        ...(localAuth.required
+        ...(localAuth.required && !hostHoldsKey
           ? ["  The link carries this session's access key; other local programs cannot use the API without it.", ""]
           : []),
         `  Data: ${queuePath}`,

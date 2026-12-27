@@ -19,7 +19,9 @@ This hardened fork differs from upstream TokenTracker in these ways:
 - **Skill downloads are off.** The Skills tab manages skills already on disk. Browsing the remote catalog, installing, updating or adding a GitHub repo returns an error and makes no network request.
 - **Your computer's hostname is never sent.** Cloud device registration uses a generic label ("Windows computer", "Mac", "Linux computer"), and CLI sign-in reports only OS and CPU architecture.
 - **The Windows app does not check for or install updates.** Its updater installed upstream releases, which would replace this fork's changes. Update by pulling and rebuilding the fork yourself.
-- **The local dashboard server requires an access key** on every API route and page (see §3.4).
+- **The local dashboard server requires an access key** on every API route and page (see §3.4). The key is not printed when a desktop app supplied it, because that app logs the server's output.
+- **Opening the dashboard contacts no directory or advertising sites.** Upstream's page loads about 18 "listed on" badge images; they are removed here.
+- **Signed out, the dashboard does not contact the TokenTracker cloud on its own.** Upstream preloads the leaderboard and tries to restore a session on every open. Here that happens only when you open the leaderboard or sign in.
 
 ---
 
