@@ -175,21 +175,23 @@ describe("runCommand (async)", () => {
   });
 
   it("runs commands concurrently without blocking the event loop", async () => {
+    // Longer than a slow process start, which alone can take most of a second on Windows.
+    const sleepMs = 3000;
     const sleeper = () =>
       runCommand(
         null,
         process.execPath,
-        ["-e", "process.stdout.write(String(Date.now())); setTimeout(() => {}, 400);"],
+        ["-e", `process.stdout.write(String(Date.now())); setTimeout(() => {}, ${sleepMs});`],
         { timeout: 10_000 },
       );
     const [a, b] = await Promise.all([sleeper(), sleeper()]);
     assert.equal(a.status, 0);
     assert.equal(b.status, 0);
     // With spawnSync, the second process cannot start until the first one's
-    // 400ms timer completes. Comparing child start times proves overlap without
+    // timer completes. Comparing child start times proves overlap without
     // making the assertion sensitive to overall test-run CPU contention.
     const startDelta = Math.abs(Number(a.stdout) - Number(b.stdout));
-    assert.ok(startDelta < 300, `expected overlapping child processes, starts differed by ${startDelta}ms`);
+    assert.ok(startDelta < sleepMs, `expected overlapping child processes, starts differed by ${startDelta}ms`);
   });
 
   it("kills the child and reports ETIMEDOUT when the timeout elapses", async () => {

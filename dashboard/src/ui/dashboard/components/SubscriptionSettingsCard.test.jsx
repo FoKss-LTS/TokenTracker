@@ -159,10 +159,12 @@ describe("SubscriptionSettingsCard", () => {
     await pickSubscriptionDate("2026-01-31", "10");
     fireEvent.click(screen.getByText("Save"));
 
+    // Cycles are counted in UTC, so a clock change in between shifts the local hour.
+    const startedAt = new Date("2026-01-31T10:00").getTime();
     expect(createSubscription).toHaveBeenCalledWith(
       expect.objectContaining({
-        startedAt: new Date("2026-01-31T10:00").getTime(),
-        nextBillingAt: new Date("2026-02-28T10:00").getTime(),
+        startedAt,
+        nextBillingAt: new Date(startedAt).setUTCMonth(1, 28),
       }),
     );
   });
