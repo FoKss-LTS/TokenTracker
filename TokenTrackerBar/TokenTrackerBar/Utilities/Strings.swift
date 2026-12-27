@@ -97,6 +97,25 @@ enum Strings {
                  "\(used) / \(total) クレジット使用 · 残り \(remaining)",
                  "\(used) / \(total) 크레딧 사용 · \(remaining) 남음", "\(used) / \(total) crédits utilisés · \(remaining) restants")
     }
+
+    /// Dollar-denominated allowance (OpenKodo reports real spend against a dollar
+    /// cap): cents and a currency marker, mirroring the dashboard's
+    /// `limits.credits_usd.detail`. Two decimals minimum so $1.25 never reads "$1".
+    static func limitUsdDetail(used: Double, total: Double, remaining: Double) -> String {
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: loc)
+        formatter.numberStyle = .decimal
+        formatter.minimumFractionDigits = 2
+        formatter.maximumFractionDigits = 2
+        func amount(_ value: Double) -> String { formatter.string(from: NSNumber(value: value)) ?? String(value) }
+        let used = amount(used), total = amount(total), remaining = amount(remaining)
+        return t("$\(used) / $\(total) used · $\(remaining) left",
+                 "已用 $\(used) / $\(total) · 剩余 $\(remaining)",
+                 "已用 $\(used) / $\(total) · 剩餘 $\(remaining)",
+                 "$\(used) / $\(total) 使用済み · 残り $\(remaining)",
+                 "$\(used) / $\(total) 사용 · 잔액 $\(remaining)",
+                 "$\(used) / $\(total) utilisé · $\(remaining) restant")
+    }
     static var kimiWeeklyLabel: String { t("Weekly", "周", "周", "週間", "주간", "Hebdomadaire") }
     static var kimiFiveHourLabel: String { t("5h", "5h", "5h", "5h", "5h", "5h") }
     static var kimiTotalLabel: String { t("Total", "总量", "總量", "合計", "총량", "Total") }
@@ -110,6 +129,8 @@ enum Strings {
     // WorkBuddy resource packages: every non-plan credit group (gift, top-up
     // and platform rewards) pooled into one window, as the desktop app shows.
     static var workbuddyAddonLabel: String { t("Add-on", "资源包", "資源包", "リソースパック", "리소스 팩", "Supplément") }
+    // Doubao free-account incentive grants pooled into a single credit window.
+    static var doubaoCreditsLabel: String { t("Credits", "额度", "額度", "クレジット", "크레딧", "Crédits") }
     static var qoderBonusLabel: String { t("Bonus", "奖励", "獎勵", "ボーナス", "보너스", "Bonus") }
     static var qoderAddonLabel: String { t("Add-on", "资源包", "資源包", "リソースパック", "리소스 팩", "Supplément") }
     static var grokMonthLabel: String { t("Month", "月度", "月度", "月間", "월간", "Mois") }
@@ -227,6 +248,14 @@ enum Strings {
     static func limitResetsAt(_ date: Date) -> String {
         let time = codexResetBankExpiryDateTime(date)
         return t("Resets \(time)", "重置于 \(time)", "重置於 \(time)", "\(time) にリセット", "\(time)에 초기화", "Réinitialisation \(time)")
+    }
+    /// Exact local expiry instant appended to an explain-popover window line for
+    /// rolling credit windows, e.g. "Expires 7/7 11:11". Those windows carry no
+    /// period start, so their reset column and popover use expiry wording (the
+    /// dashboard's `timeKind: "expiry"` rows).
+    static func limitExpiresAt(_ date: Date) -> String {
+        let time = codexResetBankExpiryDateTime(date)
+        return t("Expires \(time)", "\(time) 到期", "\(time) 到期", "\(time) に期限切れ", "\(time) 만료", "Expire \(time)")
     }
     /// How long ago a limits snapshot was last fetched, e.g. "Updated 2h ago" or
     /// "Updated just now". Shown in the provider info popover; rendered amber when
@@ -350,6 +379,11 @@ enum Strings {
     static var petLimitSomeLeft: String { t("some left", "还有余量", "還有餘量", "残りあり", "남아 있음", "marge restante") }
     static func petLimitReset(_ value: String) -> String {
         t("in \(value)", "\(value)后重置", "\(value)後重置", "\(value)でリセット", "\(value) 후 초기화", "dans \(value)")
+    }
+    /// Rolling credit windows (OpenKodo) only know when the oldest unit ages
+    /// out, not when a period restarts; their pet summary says "expires".
+    static func petLimitExpires(_ value: String) -> String {
+        t("expires in \(value)", "\(value)后到期", "\(value)後到期", "\(value) に期限切れ", "\(value) 만료", "expire dans \(value)")
     }
     static func petCostToday(_ cost: String) -> String {
         t("\(cost) today", "今日 \(cost)", "今日 \(cost)", "今日 \(cost)", "오늘 \(cost)", "\(cost) aujourd'hui")
@@ -627,9 +661,12 @@ enum Strings {
         , ["👆 Cliquez pour en voir plus !", "📋 Je compte pour vous éviter de le faire", "✨ Chaque token raconte une histoire", "🤝 Votre compagnon de dépenses IA", "👋 Salut~"])
     }
 
-    static func limitAccessibility(toolName: String, label: String, percent: Int, reset: String?, modeSuffix: String) -> String {
+    static func limitAccessibility(toolName: String, label: String, percent: Int, reset: String?, modeSuffix: String, expires: Bool = false) -> String {
         let base = t("\(toolName) \(label) limit, \(percent)% \(modeSuffix)", "\(toolName) \(label) 限额，\(percent)% \(modeSuffix)", "\(toolName) \(label) 限額，\(percent)% \(modeSuffix)", "\(toolName) \(label) 上限、\(percent)% \(modeSuffix)", "\(toolName) \(label) 한도, \(percent)% \(modeSuffix)", "Limite \(toolName) \(label), \(percent)% \(modeSuffix)")
         guard let reset else { return base }
+        if expires {
+            return t("\(base), expires in \(reset)", "\(base)，\(reset) 后到期", "\(base)，\(reset) 後到期", "\(base)、\(reset) 後に期限切れ", "\(base), \(reset) 후 만료", "\(base), expire dans \(reset)")
+        }
         return t("\(base), resets in \(reset)", "\(base)，\(reset) 后重置", "\(base)，\(reset) 後重置", "\(base)、\(reset) 後にリセット", "\(base), \(reset) 후 초기화", "\(base), réinitialisation dans \(reset)")
     }
 

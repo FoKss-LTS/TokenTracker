@@ -280,17 +280,17 @@ fn start_dashboard(app: AppHandle, window: WebviewWindow, zoom: f64) {
         };
 
     let dashboard_url = server.url().to_string();
-    let Some(export_url) = cloud_export::capability_url(&dashboard_url) else {
-        report_startup_failure(&app, &window, "invalid cloud export origin");
+    let Some(origin) = cloud_export::capability_url(&dashboard_url) else {
+        report_startup_failure(&app, &window, "invalid dashboard origin");
         return;
     };
-    let export_capability = tauri::ipc::CapabilityBuilder::new("cloud-usage-export")
+    let dashboard_capability = tauri::ipc::CapabilityBuilder::new("managed-dashboard")
         .window("main")
         .local(false)
-        .remote(export_url)
+        .remote(origin)
         .permission("allow-save-cloud-usage-export");
-    if app.add_capability(export_capability).is_err() {
-        report_startup_failure(&app, &window, "cloud export permission unavailable");
+    if app.add_capability(dashboard_capability).is_err() {
+        report_startup_failure(&app, &window, "dashboard permissions unavailable");
         return;
     }
     app.state::<DashboardBaseUrl>().store(dashboard_url.clone());

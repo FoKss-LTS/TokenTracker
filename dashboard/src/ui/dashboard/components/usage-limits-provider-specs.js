@@ -255,10 +255,29 @@ export const PROVIDER_LIMIT_SPECS = {
     // CommandCode subscription: 5h + weekly rolling windows over included
     // monthly credits. Server-defined caps (client-trusted used% only), so no
     // windowSeconds-based pacing projection — mirrors opencodeGo.
+    // The monthly row is derived client-side from the plan allowance + remaining
+    // credits (the billing API has no monthly windowLimits); reset comes from
+    // the subscription period end.
     windows(data) {
       return [
         { key: "5h", labelKey: "limits.label.command_code_5h", window: data.primary_window },
         { key: "weekly", labelKey: "limits.label.command_code_weekly", window: data.secondary_window },
+        { key: "monthly", labelKey: "limits.label.command_code_monthly", window: data.tertiary_window, showCreditDetail: true, creditPrecision: 2 },
+      ];
+    },
+  },
+  openkodo: {
+    // OpenKodo spends real dollars against server-held caps: a rolling 5-hour
+    // and 7-day allowance plus the monthly plan pool. A rolling window only
+    // knows when its oldest unit ages out — there is no period start to
+    // project from — so those two rows read "Expires" instead of "Resets" and
+    // carry no windowSeconds (a linear pace line would be fiction). The
+    // monthly pool has a real period_end and keeps the usual reset wording.
+    windows(data) {
+      return [
+        { key: "5h", labelKey: "limits.label.openkodo_5h", window: data.primary_window, timeKind: "expiry", showCreditDetail: true, creditPrecision: 2 },
+        { key: "weekly", labelKey: "limits.label.openkodo_weekly", window: data.secondary_window, timeKind: "expiry", showCreditDetail: true, creditPrecision: 2 },
+        { key: "monthly", labelKey: "limits.label.openkodo_monthly", window: data.tertiary_window, showCreditDetail: true, creditPrecision: 2 },
       ];
     },
   },
@@ -339,15 +358,18 @@ export const PROVIDER_LIMIT_SPECS = {
   },
   doubao: {
     // Doubao subscription credits: 5-hour + 7-day rolling windows plus the
-    // plan-month window, straight from the usage_detail endpoint. Windows
-    // without credit numbers carry no empty-bucket risk, but a server 0/0
-    // bucket is dropped like Qoder's (no quota to read, full bar in
-    // remaining mode). Free accounts send empty groups → every row drops.
+    // plan-month window, straight from the usage_detail endpoint. Free
+    // accounts carry no subscription windows and instead pool active incentive
+    // grants from subscription/overview into credit_window (no shared reset,
+    // mirroring WorkBuddy's resource-package pool). Windows without credit
+    // numbers carry no empty-bucket risk, but a server 0/0 bucket is dropped
+    // like Qoder's (no quota to read, full bar in remaining mode).
     windows(data) {
       return [
         { key: "5h", labelKey: "limits.label.doubao_5h", window: dropEmptyQoderWindow(data.primary_window), windowSeconds: 5 * 3600 },
         { key: "7d", labelKey: "limits.label.doubao_7d", window: dropEmptyQoderWindow(data.secondary_window), windowSeconds: 7 * 86400 },
         { key: "monthly", labelKey: "limits.label.doubao_monthly", window: dropEmptyQoderWindow(data.tertiary_window) },
+        { key: "credits", labelKey: "limits.label.doubao_credits", window: dropEmptyQoderWindow(data.credit_window), creditPrecision: 2, showCreditDetail: true },
       ];
     },
   },
@@ -395,6 +417,7 @@ export function usageLimitsLabelCopyAnchor() {
     copy("limits.label.codex_spark_7d"),
     copy("limits.codex_credits.detail"),
     copy("limits.codex_reset_bank.count_only"),
+    copy("limits.credits_usd.detail"),
     copy("limits.label.cursor_plan"),
     copy("limits.label.cursor_auto"),
     copy("limits.label.cursor_api"),
@@ -438,6 +461,9 @@ export function usageLimitsLabelCopyAnchor() {
     copy("limits.label.qoder_cn_ultimate"),
     copy("limits.label.command_code_5h"),
     copy("limits.label.command_code_weekly"),
+    copy("limits.label.openkodo_5h"),
+    copy("limits.label.openkodo_weekly"),
+    copy("limits.label.openkodo_monthly"),
     copy("limits.label.ark_coding_plan_5h"),
     copy("limits.label.ark_coding_plan_weekly"),
     copy("limits.label.ark_coding_plan_monthly"),
@@ -453,5 +479,6 @@ export function usageLimitsLabelCopyAnchor() {
     copy("limits.label.doubao_5h"),
     copy("limits.label.doubao_7d"),
     copy("limits.label.doubao_monthly"),
+    copy("limits.label.doubao_credits"),
   ];
 }

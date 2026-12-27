@@ -7,6 +7,7 @@ const os = require("node:os");
 const path = require("node:path");
 const {
   buildSessionAnalytics,
+  resolveSessionSidecarPath,
   scanClaudeSession,
   scanCodexSession,
   scanGrokSession,
@@ -483,6 +484,72 @@ test("Claude session title uses the ai-title record, never the prompt body", asy
   assert.equal(browser.sessions[0].resume_command, resumeCommandFor("claude", session.session_id));
 });
 
+test("Claude session custom-title (/rename) overrides ai-title and stays local-only", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-session-custom-title-"));
+  try {
+    for (const [idx, order] of [[1, "ai-then-custom"], [2, "custom-then-ai"]]) {
+      const filePath = path.join(dir, `session-${idx}.jsonl`);
+      const titleRecords = order === "ai-then-custom"
+        ? [
+            { type: "ai-title", sessionId: `ct-${idx}`, timestamp: "2026-07-18T01:00:02Z", aiTitle: "Auto AI Title" },
+            { type: "custom-title", sessionId: `ct-${idx}`, timestamp: "2026-07-18T01:00:03Z", customTitle: "Manual Rename Title" },
+          ]
+        : [
+            { type: "custom-title", sessionId: `ct-${idx}`, timestamp: "2026-07-18T01:00:02Z", customTitle: "Manual Rename Title" },
+            { type: "ai-title", sessionId: `ct-${idx}`, timestamp: "2026-07-18T01:00:03Z", aiTitle: "Auto AI Title" },
+          ];
+      const rows = [
+        { type: "user", sessionId: `ct-${idx}`, cwd: dir, timestamp: "2026-07-18T01:00:00Z", message: { content: "hi" } },
+        { type: "assistant", sessionId: `ct-${idx}`, cwd: dir, timestamp: "2026-07-18T01:00:01Z", message: { id: `m${idx}`, model: "claude-test", usage: { input_tokens: 10, output_tokens: 2 }, content: [] } },
+        ...titleRecords,
+      ];
+      fs.writeFileSync(filePath, `${rows.map(JSON.stringify).join("\n")}\n`);
+
+      const session = await scanClaudeSession(filePath);
+      assert.equal(session.title, "Manual Rename Title");
+      const summary = summarizeSessions([session]);
+      assert.equal(Object.hasOwn(summary.sessions[0], "title"), false);
+      assert.equal(`${JSON.stringify(summary)}\n${sessionsToCsv(summary.sessions)}`.includes("Manual Rename Title"), false);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("stale Claude session cache rebuilds once when claude_title_version is missing", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tt-claude-title-cache-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const projectDir = path.join(home, ".claude", "projects", "demo");
+  fs.mkdirSync(projectDir, { recursive: true });
+  fs.writeFileSync(path.join(projectDir, "sess-rename.jsonl"), [
+    { type: "user", sessionId: "sess-rename", cwd: projectDir, timestamp: "2026-07-18T01:00:00Z", message: { content: "hi" } },
+    { type: "assistant", sessionId: "sess-rename", cwd: projectDir, timestamp: "2026-07-18T01:00:01Z", message: { id: "m-rename", model: "claude-test", usage: { input_tokens: 100, output_tokens: 20 }, content: [] } },
+    { type: "ai-title", sessionId: "sess-rename", timestamp: "2026-07-18T01:00:02Z", aiTitle: "Old Cached AI Title" },
+    { type: "custom-title", sessionId: "sess-rename", timestamp: "2026-07-18T01:00:03Z", customTitle: "Manual Rename Title" },
+  ].map(JSON.stringify).join("\n") + "\n");
+
+  const initial = await buildSessionAnalytics({ home, force: true });
+  assert.equal(initial.find((r) => r.source === "claude").title, "Manual Rename Title");
+
+  const queuePath = resolveSessionSidecarPath(home);
+  const cachedRows = fs.readFileSync(queuePath, "utf8").trim().split("\n").map(JSON.parse);
+  for (const row of cachedRows) {
+    if (row.source === "claude") row.title = "Old Cached AI Title";
+  }
+  fs.writeFileSync(queuePath, `${cachedRows.map(JSON.stringify).join("\n")}\n`);
+
+  const metaPath = `${queuePath}.meta.json`;
+  const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+  delete meta.claude_title_version;
+  fs.writeFileSync(metaPath, `${JSON.stringify(meta)}\n`);
+
+  const rebuilt = await buildSessionAnalytics({ home });
+  assert.equal(rebuilt.find((r) => r.source === "claude").title, "Manual Rename Title");
+  const updatedMeta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+  assert.equal(updatedMeta.claude_title_version, 1);
+  assert.equal(updatedMeta.claude_dedup_version, 1);
+});
+
 test("Claude session without an ai-title leaves the title null", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-session-notitle-"));
   const filePath = path.join(dir, "session.jsonl");
@@ -538,6 +605,162 @@ test("incremental rebuild refreshes a Codex title when only session_index change
   fs.writeFileSync(indexPath, `${JSON.stringify({ id: sessionId, thread_name: "Renamed title with more detail" })}\n`);
   const refreshed = await buildSessionAnalytics({ home, cacheTtlMs: 0 });
   assert.equal(refreshed[0].title, "Renamed title with more detail");
+});
+
+test("a Codex title rename reuses the cached rollout instead of re-parsing it", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tt-codex-title-reuse-"));
+  const sessionsDir = path.join(home, ".codex", "sessions", "2026", "07", "18");
+  fs.mkdirSync(sessionsDir, { recursive: true });
+  const sessionId = "abababab-cdcd-4efe-8a0a-121212121212";
+  fs.writeFileSync(path.join(sessionsDir, `rollout-${sessionId}.jsonl`), `${[
+    { timestamp: "2026-07-18T06:00:00Z", type: "session_meta", payload: { id: sessionId, cwd: home, model_provider: "openai" } },
+    { timestamp: "2026-07-18T06:00:01Z", type: "turn_context", payload: { turn_id: "turn-1", cwd: home, model: "gpt-5.6-sol" } },
+  ].map(JSON.stringify).join("\n")}\n`);
+  const indexPath = path.join(home, ".codex", "session_index.jsonl");
+  fs.writeFileSync(indexPath, `${JSON.stringify({ id: sessionId, thread_name: "Original title" })}\n`);
+
+  await buildSessionAnalytics({ home, force: true });
+  const sidecarPath = path.join(home, ".tokentracker", "tracker", "session.queue.jsonl");
+  const cachedRows = fs.readFileSync(sidecarPath, "utf8").trim().split("\n").map(JSON.parse);
+  cachedRows[0].turns = 4242;
+  fs.writeFileSync(sidecarPath, `${cachedRows.map(JSON.stringify).join("\n")}\n`);
+
+  // session_index.jsonl is shared by every rollout. Naming one thread must
+  // update that title without re-parsing each rollout's usage.
+  fs.writeFileSync(indexPath, `${JSON.stringify({ id: sessionId, thread_name: "Renamed title with more detail" })}\n`);
+  const refreshed = await buildSessionAnalytics({ home, cacheTtlMs: 0 });
+  assert.equal(refreshed[0].title, "Renamed title with more detail");
+  assert.equal(refreshed[0].turns, 4242);
+});
+
+test("a ctime-only touch reuses the cached session; changed content or mtime rescans it", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tt-session-ctime-"));
+  const projectDir = path.join(home, ".claude", "projects", "project-a");
+  fs.mkdirSync(projectDir, { recursive: true });
+  const filePath = path.join(projectDir, "session-a.jsonl");
+  const transcript = (inputTokens) => `${[
+    { type: "user", sessionId: "session-a", cwd: projectDir, timestamp: "2026-07-18T05:00:00Z", message: { content: "build" } },
+    { type: "assistant", sessionId: "session-a", cwd: projectDir, timestamp: "2026-07-18T05:00:01Z", message: { id: "m1", model: "claude-ctime", usage: { input_tokens: inputTokens, output_tokens: 2 }, content: [] } },
+  ].map(JSON.stringify).join("\n")}\n`;
+  fs.writeFileSync(filePath, transcript(10));
+  // Whole seconds, so utimes can put the exact mtime back after a rewrite.
+  const fixedTime = new Date("2026-07-18T05:00:02Z");
+  fs.utimesSync(filePath, fixedTime, fixedTime);
+
+  await buildSessionAnalytics({ home, force: true });
+  const sidecarPath = path.join(home, ".tokentracker", "tracker", "session.queue.jsonl");
+  const metaPath = `${sidecarPath}.meta.json`;
+  const markCached = () => {
+    const rows = fs.readFileSync(sidecarPath, "utf8").trim().split("\n").map(JSON.parse);
+    rows[0].title = "cached-proof";
+    fs.writeFileSync(sidecarPath, `${rows.map(JSON.stringify).join("\n")}\n`);
+  };
+  // Rewrite the stored per-file key and drop the whole-inventory signature so
+  // the build reaches the per-entry comparison. Simulating the key keeps the
+  // test independent of whether chmod moves ctime (it does not on Windows).
+  const setStoredKey = (rewrite) => {
+    const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+    const [entry] = Object.values(meta.files);
+    entry.stat_key = rewrite(entry.stat_key);
+    meta.signature = "stale";
+    fs.writeFileSync(metaPath, JSON.stringify(meta));
+  };
+  const parts = (key) => key.split(":");
+  const moveStoredCtime = (key) => { const [size, mtime] = parts(key); return `${size}:${mtime}:1`; };
+
+  // Mirrors, backups and xattr writers change ctime but never the bytes. The
+  // storage size is still re-read from stat, as the allocation can change.
+  markCached();
+  const cachedRows = fs.readFileSync(sidecarPath, "utf8").trim().split("\n").map(JSON.parse);
+  const storedBytes = cachedRows[0].session_store_bytes;
+  cachedRows[0].session_store_bytes = 1;
+  fs.writeFileSync(sidecarPath, `${cachedRows.map(JSON.stringify).join("\n")}\n`);
+  setStoredKey(moveStoredCtime);
+  const touched = await buildSessionAnalytics({ home, cacheTtlMs: 0 });
+  assert.equal(touched[0].title, "cached-proof");
+  assert.equal(touched[0].session_store_bytes, storedBytes);
+
+  // A restore can rewrite the file in place and put size and mtime back. The
+  // content digest catches it. Force the ctime difference in the stored key
+  // as well, in case the filesystem does not move ctime on writes.
+  markCached();
+  fs.writeFileSync(filePath, transcript(90));
+  fs.utimesSync(filePath, fixedTime, fixedTime);
+  setStoredKey(moveStoredCtime);
+  const restored = await buildSessionAnalytics({ home, cacheTtlMs: 0 });
+  assert.equal(restored[0].title, null);
+  assert.equal(restored[0].total_tokens, 92);
+
+  // An entry cached without a digest (older versions) only matches exactly.
+  markCached();
+  const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+  for (const entry of Object.values(meta.files)) delete entry.content_digest;
+  fs.writeFileSync(metaPath, JSON.stringify(meta));
+  setStoredKey(moveStoredCtime);
+  const legacy = await buildSessionAnalytics({ home, cacheTtlMs: 0 });
+  assert.equal(legacy[0].title, null);
+
+  // A new mtime still means new content, even at the same size.
+  markCached();
+  fs.utimesSync(filePath, fixedTime, new Date(fixedTime.getTime() + 5_000));
+  const rescanned = await buildSessionAnalytics({ home, cacheTtlMs: 0 });
+  assert.equal(rescanned[0].title, null);
+});
+
+test("grouped Claude and Codex scans that skip an unreadable file report it", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-session-partial-"));
+  const filePath = path.join(dir, "session-p.jsonl");
+  fs.writeFileSync(filePath, `${JSON.stringify({ type: "assistant", sessionId: "session-p", timestamp: "2026-07-18T05:00:01Z", message: { id: "m1", model: "claude-partial", usage: { input_tokens: 3, output_tokens: 2 }, content: [] } })}\n`);
+  // A directory passes the stat check but fails to read (EISDIR) everywhere.
+  const unreadable = path.join(dir, "mirror");
+  fs.mkdirSync(unreadable);
+
+  const complete = await scanClaudeSession([filePath]);
+  assert.equal(complete.skippedFiles, undefined);
+  const partial = await scanClaudeSession([filePath, unreadable]);
+  assert.equal(partial.total_tokens, 5);
+  // The build withholds the content digest for this row, so a later
+  // ctime-only change rescans it. The count is never persisted.
+  assert.equal(partial.skippedFiles, 1);
+  assert.equal("skippedFiles" in JSON.parse(JSON.stringify(partial)), false);
+
+  const rolloutPath = path.join(dir, "rollout-partial.jsonl");
+  fs.writeFileSync(rolloutPath, `${[
+    { timestamp: "2026-07-18T06:00:00Z", type: "session_meta", payload: { id: "partial-codex", cwd: dir, model_provider: "openai" } },
+    { timestamp: "2026-07-18T06:00:01Z", type: "turn_context", payload: { turn_id: "turn-1", cwd: dir, model: "gpt-partial" } },
+  ].map(JSON.stringify).join("\n")}\n`);
+  assert.equal((await scanCodexSession([rolloutPath])).skippedFiles, undefined);
+  assert.equal((await scanCodexSession([rolloutPath, unreadable])).skippedFiles, 1);
+});
+
+test("a cached partial scan stays partial until a refresh rescans it", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tt-session-partial-cache-"));
+  const projectDir = path.join(home, ".claude", "projects", "project-a");
+  fs.mkdirSync(projectDir, { recursive: true });
+  fs.writeFileSync(path.join(projectDir, "session-a.jsonl"), `${JSON.stringify({ type: "assistant", sessionId: "session-a", cwd: projectDir, timestamp: "2026-07-18T05:00:01Z", message: { id: "m1", model: "claude-partial", usage: { input_tokens: 3, output_tokens: 2 }, content: [] } })}\n`);
+  await buildSessionAnalytics({ home, force: true });
+  const sidecarPath = path.join(home, ".tokentracker", "tracker", "session.queue.jsonl");
+  const metaPath = `${sidecarPath}.meta.json`;
+  // Simulate a grouped scan that skipped one unreadable file: the stored entry
+  // carries the count and no digest, and the stat key is unchanged.
+  const rows = fs.readFileSync(sidecarPath, "utf8").trim().split("\n").map(JSON.parse);
+  rows[0].title = "cached-proof";
+  fs.writeFileSync(sidecarPath, `${rows.map(JSON.stringify).join("\n")}\n`);
+  const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+  const [entry] = Object.values(meta.files);
+  delete entry.content_digest;
+  entry.skipped_files = 1;
+  meta.skipped_files = 1;
+  meta.signature = "stale";
+  fs.writeFileSync(metaPath, JSON.stringify(meta));
+
+  const reused = await buildSessionAnalytics({ home, cacheTtlMs: 0, recheck: false });
+  assert.equal(reused[0].title, "cached-proof");
+  assert.equal(reused.skippedFiles, 1);
+
+  const refreshed = await buildSessionAnalytics({ home, cacheTtlMs: 0, recheck: true });
+  assert.equal(refreshed[0].title, null);
+  assert.equal(refreshed.skippedFiles, 0);
 });
 
 test("Codex session without a session_index entry leaves the title null", async () => {

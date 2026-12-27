@@ -78,6 +78,11 @@ const {
   resolveFreePiInstalls,
   resolveCraftSessionFiles,
   resolveCraftConfigDir,
+  resolveDoubaoSessionDiscovery,
+  isDoubaoEstimateEnabled,
+  isDoubaoExactEnabled,
+  resolveDoubaoIdbStoreDiscovery,
+  resolveDoubaoSystemTokens,
   resolveReasonixHome,
   resolveReasonixTelemetryFiles,
   resolveMuseHome,
@@ -591,6 +596,31 @@ async function cmdStatus(argv = []) {
   const craftInstalled = Boolean(craftConfigDir && fssync.existsSync(craftConfigDir));
   const craftFiles = craftInstalled ? resolveCraftSessionFiles(process.env) : [];
 
+  // Doubao desktop work-task agent — passive, opt-in: exact input usage
+  // from the app's IndexedDB plus an output estimate from agent transcripts.
+  const doubaoDiscovery = resolveDoubaoSessionDiscovery(process.env);
+  const doubaoFiles = doubaoDiscovery.files;
+  const doubaoIdbDiscovery = resolveDoubaoIdbStoreDiscovery(process.env);
+  const doubaoIdbStores = doubaoIdbDiscovery.dirs;
+  const doubaoDiscoveryErrors = [
+    ...doubaoDiscovery.errors,
+    ...doubaoIdbDiscovery.errors,
+  ];
+  const doubaoInstalled =
+    doubaoFiles.length > 0 || doubaoIdbStores.length > 0 || doubaoDiscoveryErrors.length > 0;
+  const doubaoDiscoveryErrorNote =
+    doubaoDiscoveryErrors.length > 0
+      ? `, ${doubaoDiscoveryErrors.length} discovery error${
+          doubaoDiscoveryErrors.length === 1 ? "" : "s"
+        }: ${doubaoDiscoveryErrors
+          .map((e) => `${e.path}${e.code ? ` (${e.code})` : e.message ? ` (${e.message})` : ""}`)
+          .join("; ")}`
+      : "";
+  const doubaoEstimateEnabled = isDoubaoEstimateEnabled(process.env);
+  const doubaoExactEnabled = doubaoEstimateEnabled && isDoubaoExactEnabled(process.env);
+  // Fixed per-request overhead: system prompt floor + the measured skill catalog.
+  const doubaoSystemTokens = resolveDoubaoSystemTokens(process.env);
+
   // Reasonix — passive scan of content-free cumulative telemetry sidecars.
   const reasonixHome = resolveReasonixHome(process.env);
   const reasonixInstalled = Boolean(reasonixHome && fssync.existsSync(reasonixHome));
@@ -650,13 +680,18 @@ async function cmdStatus(argv = []) {
   });
   const qoderActive = formatResolvedPaths(qoderPaths);
   // New JSONL location (com.qoder.app.stable + ~/.qoder/projects)
-  const qoderProjectsDirResolved = resolveQoderProjectsDir({ home, env: process.env });
+  const qoderUnreadable = [];
+  const qoderProjectsDirResolved = resolveQoderProjectsDir({ home, env: process.env, unreadable: qoderUnreadable });
   let qoderNewFiles = [];
   try {
-    qoderNewFiles = await listQoderNewSessionFiles(qoderProjectsDirResolved);
-  } catch (_e) {
+    qoderNewFiles = await listQoderNewSessionFiles(qoderProjectsDirResolved, { unreadable: qoderUnreadable });
+  } catch (e) {
     qoderNewFiles = [];
+    if (e?.code) qoderUnreadable.push({ path: qoderProjectsDirResolved, code: e.code });
   }
+  const qoderDiscoveryError = qoderUnreadable.length > 0
+    ? `unreadable: ${qoderUnreadable[0].code || "error"}`
+    : null;
   const qoderNewInstalled = qoderNewFiles.length > 0;
   const qoderInstalled = qoderActive.length > 0 || qoderNewInstalled;
   const qoderDbPath = qoderActive.join(" | ");
@@ -675,18 +710,23 @@ async function cmdStatus(argv = []) {
   // but sync only parses the CN dir when it diverges from the international
   // one (same files must not count under two sources). Only report CN JSONL
   // when the dirs diverge.
-  const qoderCnProjectsDirResolved = resolveQoderCnProjectsDir({ home, env: process.env });
+  const qoderCnUnreadable = [];
+  const qoderCnProjectsDirResolved = resolveQoderCnProjectsDir({ home, env: process.env, unreadable: qoderCnUnreadable });
   const qoderCnSharesIntlDir = path.normalize(qoderCnProjectsDirResolved) === path.normalize(qoderProjectsDirResolved)
     || (process.platform === "win32"
       && path.normalize(qoderCnProjectsDirResolved).toLowerCase() === path.normalize(qoderProjectsDirResolved).toLowerCase());
   let qoderCnNewFiles = [];
   if (!qoderCnSharesIntlDir) {
     try {
-      qoderCnNewFiles = await listQoderNewSessionFiles(qoderCnProjectsDirResolved);
-    } catch (_e) {
+      qoderCnNewFiles = await listQoderNewSessionFiles(qoderCnProjectsDirResolved, { unreadable: qoderCnUnreadable });
+    } catch (e) {
       qoderCnNewFiles = [];
+      if (e?.code) qoderCnUnreadable.push({ path: qoderCnProjectsDirResolved, code: e.code });
     }
   }
+  const qoderCnDiscoveryError = !qoderCnSharesIntlDir && qoderCnUnreadable.length > 0
+    ? `unreadable: ${qoderCnUnreadable[0].code || "error"}`
+    : null;
   const qoderCnNewInstalled = qoderCnNewFiles.length > 0;
   const qoderCnInstalled = qoderCnActive.length > 0 || qoderCnNewInstalled;
   const qoderCnDbPath = qoderCnActive.join(" | ");
@@ -1229,6 +1269,24 @@ async function cmdStatus(argv = []) {
         craft: craftInstalled
           ? { installed: true, files: craftFiles.length }
           : { installed: false },
+        doubao: doubaoInstalled
+          ? {
+              installed: true,
+              files: doubaoFiles.length,
+              indexeddb_stores: doubaoIdbStores.length,
+              ...(doubaoDiscoveryErrors.length
+                ? { discovery_errors: doubaoDiscoveryErrors }
+                : {}),
+              estimate_enabled: doubaoEstimateEnabled,
+              exact_usage: doubaoExactEnabled,
+              system_tokens: doubaoSystemTokens,
+            }
+          : {
+              installed: false,
+              estimate_enabled: doubaoEstimateEnabled,
+              exact_usage: doubaoExactEnabled,
+              system_tokens: doubaoSystemTokens,
+            },
         reasonix: reasonixInstalled
           ? { installed: true, files: reasonixFiles.length }
           : { installed: false },
@@ -1251,11 +1309,23 @@ async function cmdStatus(argv = []) {
           ? { installed: true, detail: zcodeDbPath }
           : { installed: false },
         qoder: qoderInstalled
-          ? { installed: true, detail: summarizeQoderDetail(qoderDbPath, qoderNewPath) }
-          : { installed: false },
+          ? {
+              installed: true,
+              detail: summarizeQoderDetail(qoderDbPath, qoderNewPath),
+              ...(qoderDiscoveryError ? { error: qoderDiscoveryError } : {}),
+            }
+          : qoderDiscoveryError
+            ? { installed: false, error: qoderDiscoveryError }
+            : { installed: false },
         "qoder-cn": qoderCnInstalled
-          ? { installed: true, detail: summarizeQoderDetail(qoderCnDbPath, qoderCnNewPath) }
-          : { installed: false },
+          ? {
+              installed: true,
+              detail: summarizeQoderDetail(qoderCnDbPath, qoderCnNewPath),
+              ...(qoderCnDiscoveryError ? { error: qoderCnDiscoveryError } : {}),
+            }
+          : qoderCnDiscoveryError
+            ? { installed: false, error: qoderCnDiscoveryError }
+            : { installed: false },
         "claude-science": claudeScienceInstalled
           ? { installed: true, detail: claudeScienceDbPath }
           : { installed: false },
@@ -1445,6 +1515,21 @@ async function cmdStatus(argv = []) {
       craftInstalled
         ? `- Craft Agents: passive reader (${craftFiles.length} session jsonl file${craftFiles.length !== 1 ? "s" : ""} found)`
         : null,
+      doubaoInstalled
+        ? `- Doubao work-task agent: passive reader (${
+            doubaoFiles.length
+          } agent transcript${doubaoFiles.length !== 1 ? "s" : ""}, ${
+            doubaoIdbStores.length
+          } IndexedDB store${doubaoIdbStores.length !== 1 ? "s" : ""} found${
+            doubaoDiscoveryErrorNote
+          }, ${
+            !doubaoEstimateEnabled
+              ? "disabled: set TOKENTRACKER_DOUBAO_ESTIMATE=1"
+              : doubaoExactEnabled
+                ? "exact input usage + estimated output"
+                : "estimate only (TOKENTRACKER_DOUBAO_EXACT=0)"
+          })`
+        : null,
       reasonixInstalled
         ? `- Reasonix: passive reader (${reasonixFiles.length} telemetry file${reasonixFiles.length !== 1 ? "s" : ""} found)`
         : null,
@@ -1467,11 +1552,15 @@ async function cmdStatus(argv = []) {
         ? `- ZCode: passive reader (${zcodeDbPath})`
         : null,
       qoderInstalled
-        ? `- Qoder: passive reader (${[qoderDbPath, qoderNewPath].filter(Boolean).join(" + ") || "not found"}${qoderNewInstalled && qoderActive.length > 0 ? " [legacy DB + new JSONL (both tracked)]" : ""}${qoderNewInstalled && qoderActive.length === 0 ? " [new JSONL only]" : ""})`
-        : null,
+        ? `- Qoder: passive reader (${[qoderDbPath, qoderNewPath].filter(Boolean).join(" + ") || "not found"}${qoderNewInstalled && qoderActive.length > 0 ? " [legacy DB + new JSONL (both tracked)]" : ""}${qoderNewInstalled && qoderActive.length === 0 ? " [new JSONL only]" : ""}${qoderDiscoveryError ? ` [${qoderDiscoveryError}]` : ""})`
+        : qoderDiscoveryError
+          ? `- Qoder: unavailable (${qoderDiscoveryError})`
+          : null,
       qoderCnInstalled
-        ? `- Qoder CN: passive reader (${summarizeQoderDetail(qoderCnDbPath, qoderCnNewPath) || "not found"}${qoderCnNewInstalled && qoderCnActive.length > 0 ? " [legacy DB + new JSONL (both tracked)]" : ""}${qoderCnNewInstalled && qoderCnActive.length === 0 ? " [new JSONL only]" : ""})`
-        : null,
+        ? `- Qoder CN: passive reader (${summarizeQoderDetail(qoderCnDbPath, qoderCnNewPath) || "not found"}${qoderCnNewInstalled && qoderCnActive.length > 0 ? " [legacy DB + new JSONL (both tracked)]" : ""}${qoderCnNewInstalled && qoderCnActive.length === 0 ? " [new JSONL only]" : ""}${qoderCnDiscoveryError ? ` [${qoderCnDiscoveryError}]` : ""})`
+        : qoderCnDiscoveryError
+          ? `- Qoder CN: unavailable (${qoderCnDiscoveryError})`
+          : null,
       claudeScienceInstalled
         ? `- Claude Science: passive reader (${claudeScienceDbPath})`
         : null,
@@ -1753,8 +1842,27 @@ function renderLightTable(summary) {
     if (info.collides_with) detail.push(`skipped (shares sessions with ${info.collides_with})`);
     else if (typeof info.installed === "boolean") detail.push(info.installed ? "installed" : "not installed");
     if (typeof info.files === "number") detail.push(`${info.files} file${info.files !== 1 ? "s" : ""}`);
+    if (typeof info.indexeddb_stores === "number") {
+      detail.push(
+        `${info.indexeddb_stores} IndexedDB store${info.indexeddb_stores !== 1 ? "s" : ""}`,
+      );
+    }
     if (info.detail) detail.push(info.detail);
     if (info.error) detail.push(info.error);
+    if (Array.isArray(info.discovery_errors) && info.discovery_errors.length) {
+      const errors = info.discovery_errors
+        .map((e) =>
+          e && typeof e === "object"
+            ? `${e.path}${e.code ? ` (${e.code})` : e.message ? ` (${e.message})` : ""}`
+            : String(e),
+        )
+        .join("; ");
+      detail.push(
+        `${info.discovery_errors.length} discovery error${
+          info.discovery_errors.length === 1 ? "" : "s"
+        }: ${errors}`,
+      );
+    }
     if (Array.isArray(info.wsl_distros) && info.wsl_distros.length) {
       detail.push(`WSL: ${info.wsl_distros.map((d) => `${d.name} (v${d.version ?? "?"})`).join(", ")}`);
     }

@@ -120,13 +120,23 @@ async function scope(
     .map(([k]) => k.slice(7))
     .sort();
   const encoded = JSON.stringify(ids);
+  const indexed =
+    environment === "live" &&
+    (
+      await tx.rows<{ ready: number }>(
+        ["ready"],
+        "SELECT next_id IS NULL AS ready FROM device_reset_scope_build WHERE slot=1",
+      )
+    )[0]?.ready === 1;
   const [other] = await tx.rows<{ id: string }>(
     ["id"],
-    `SELECT id FROM tokentracker_device_tokens WHERE user_id=? AND
-    device_id IN (SELECT value FROM json_each(?)) AND cloud_environment<>? LIMIT 1`,
+    indexed
+      ? "SELECT id FROM device_reset_nonlive_tokens WHERE user_id=? AND device_id IN (SELECT value FROM json_each(?)) LIMIT 1"
+      : `SELECT id FROM tokentracker_device_tokens WHERE user_id=? AND
+         device_id IN (SELECT value FROM json_each(?)) AND cloud_environment<>? LIMIT 1`,
     uid,
     encoded,
-    environment,
+    ...(indexed ? [] : [environment]),
   );
   if (other)
     throw new DeviceFailure(409, "cloud_usage_reset_environment_conflict");
@@ -169,7 +179,7 @@ export async function deviceReset(
         "user_id=? AND device_id IN (SELECT value FROM json_each(?))";
       const days = await tx.rows<{ day: string; total: number }>(
         ["day", "total"],
-        "SELECT substr(hour_start,1,10) AS day,count(*) AS total FROM tokentracker_hourly WHERE " +
+        "SELECT substr(hour_start,1,10) AS day,count(*) AS total FROM hourly_usage WHERE " +
           owned +
           " GROUP BY day ORDER BY day",
         uid,
@@ -188,7 +198,11 @@ export async function deviceReset(
       );
       tx.write("DELETE FROM tokentracker_hourly WHERE " + owned, uid, encoded);
       tx.write(
-        "UPDATE tokentracker_cloud_machines SET last_upload_at=NULL,upload_window_until=NULL,upload_token_id=NULL,upload_id=NULL,upload_batch_count=0 WHERE user_id=? AND environment=? AND id=?",
+        "DELETE FROM hourly_slots WHERE series IN (SELECT id FROM hourly_series WHERE " + owned + ")",
+        uid, encoded,
+      );
+      tx.write(
+        "UPDATE tokentracker_cloud_machines SET last_upload_at=NULL,history_window_start=NULL,history_window_batches=NULL,history_window_rows=NULL,upload_window_until=NULL,upload_token_id=NULL,upload_id=NULL,upload_batch_count=0 WHERE user_id=? AND environment=? AND id=?",
         uid,
         environment,
         slot.id,
@@ -259,7 +273,7 @@ export async function deviceReset(
     await supported(tx);
     const currentDays = await tx.rows<{ day: string }>(
       ["day"],
-      `SELECT DISTINCT substr(hour_start,1,10) AS day FROM tokentracker_hourly
+      `SELECT DISTINCT substr(hour_start,1,10) AS day FROM hourly_usage
       WHERE user_id=? AND device_id IN (SELECT value FROM json_each(?)) ORDER BY day`,
       uid,
       encoded,

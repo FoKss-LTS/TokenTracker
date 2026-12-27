@@ -1,3 +1,5 @@
+import { hourlySchema } from "./hourly-schema";
+import historyWindows from "../../migrations/0050_community_history_windows.sql?raw";
 import { env } from "cloudflare:workers";
 import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { beforeAll, expect, it } from "vitest";
@@ -28,11 +30,12 @@ const at = day + "T00:00:00.000000Z";
 const sql = (query: string, ...args: (number | string)[]) => db.prepare(query).bind(...args);
 
 beforeAll(async () => {
-  for (const schema of [hourly, auth, devices, billing, rollup, cost, limits, resetBanks, usageSeparation]) {
+  for (const schema of [hourly, auth, devices, billing, rollup, cost, limits, resetBanks, usageSeparation, historyWindows]) {
     const source = schema.replace(/^--.*$/gm, "");
     const parts = schema === rollup ? source.split(/;\n+(?=CREATE |INSERT |$)/) : source.split(";");
     for (const statement of parts.filter((s) => s.trim())) await db.prepare(statement).run();
   }
+  await hourlySchema(db);
   for (const environment of ["sandbox", "live"]) {
     await sql("INSERT INTO tokentracker_cloud_policy VALUES(?,'active','2020-01-01T00:00:00Z','hosted')",
       environment).run();
@@ -142,6 +145,37 @@ it("allows explicitly scoped free usage, preserving the unscoped Cloud gate", as
   expect(await response.json()).toMatchObject({ totals: { total_tokens: 17 } });
 });
 
+it("restricts every part of the annual report to the member's authorized machines", async () => {
+  const { id, jwt, first, second } = await twoMachines();
+  const year = day.slice(0, 4);
+  const query = "&year=" + year;
+  const extra = (shiftDay(day, -1).startsWith(year) ? 5 : 0) +
+    (shiftDay(day, -10).startsWith(year) ? 4 : 0);
+  const all = await body(jwt, "wrapped", query) as any;
+  expect(all.hourly).toEqual([17 + 113 + 97 + 200 + 2 * extra, ...Array(23).fill(0)]);
+  expect(all.devices).toHaveLength(2);
+  expect(all.account_sources).toEqual([
+    { source: "trae-cn", total_tokens: 200 }, { source: "cursor", total_tokens: 97 },
+  ]);
+  await trial(id, -31);
+  expect((await read(jwt, "wrapped", query)).status).toBe(402);
+  expect(await body(jwt, "wrapped", query)).toMatchObject({
+    daily: [], sources: [], hourly: Array(24).fill(0), devices: [], account_sources: [],
+  });
+  await dispatchBillingDevices(db, id, "sandbox", "remove-device", { machine_id: second.machine_id });
+  const single = await body(jwt, "wrapped", query) as any;
+  expect(single).toMatchObject({
+    devices: [{ id: first.device_id, total_tokens: 17 + extra }],
+    hourly: [20 + extra, ...Array(23).fill(0)],
+    account_sources: [{ source: "cursor", total_tokens: 3 }],
+    sources: [
+      { source: "codex", totals: { total_tokens: 17 + extra } },
+      { source: "cursor", totals: { total_tokens: 3 } },
+    ],
+  });
+  expect(single.daily.at(-1)).toMatchObject({ day, total_tokens: 20 });
+});
+
 it("accepts only authorized single-machine snapshots on the daily schedule", async () => {
   const { id, jwt } = await owner();
   const { token, device_id } = await machine(jwt);
@@ -201,6 +235,40 @@ it("limits every report and both rolling windows to the remaining physical machi
   expect((await post(first.token, "device-limits", snapshot(-20))).status).toBe(200);
   await dispatchBillingDevices(db, id, "sandbox", "remove-device", { machine_id: first.machine_id });
   await empty(jwt);
+});
+
+it("keeps both sides of a rolling window scoped across mixed storage and a subsequent revocation", async () => {
+  const { id, jwt, first, second } = await twoMachines();
+  await trial(id, -31);
+  await dispatchBillingDevices(db, id, "sandbox", "remove-device", { machine_id: second.machine_id });
+  const middle = shiftDay(day, -1);
+  async function summary(start: string, end: string) {
+    const url = cfg.AUTH_ORIGIN + "/functions/tokentracker-account-summary?" +
+      new URLSearchParams({ from: start, to: end, tz: "UTC", device_scope: "single_if_free" });
+    const res = await serve(new IncomingRequest(url, { headers: { Authorization: "Bearer " + jwt } }), {});
+    expect(res.status).toBe(200);
+    return res.json();
+  }
+  const before = await summary(middle, middle);
+  expect(before).toMatchObject({
+    totals: { total_tokens: 5 },
+    rolling: {
+      last_7d: { active_days: 2, totals: { billable_total_tokens: 25 } },
+      last_30d: { active_days: 3, totals: { billable_total_tokens: 29 } },
+    },
+  });
+  const devices = await body(jwt, "devices");
+  await sql(`INSERT INTO hourly_pack SELECT * FROM hourly_pack WHERE user_id=?
+    AND (hour_start<? OR source='cursor')`, id, at).run();
+  expect(await summary(middle, middle)).toEqual(before);
+  expect(await body(jwt, "devices")).toEqual(devices);
+  expect(await summary(shiftDay(day, -29), day)).toMatchObject({
+    totals: { total_tokens: 29 }, rolling: { last_30d: { active_days: 3 } },
+  });
+  await sql("UPDATE tokentracker_devices SET revoked_at='now' WHERE id=?", first.device_id).run();
+  expect(await summary(middle, middle)).toMatchObject({
+    totals: { total_tokens: 0 }, rolling: { last_30d: { active_days: 0 } },
+  });
 });
 
 it("preserves multi-machine subscriber and trial views, including the read-only grace window", async () => {

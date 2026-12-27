@@ -28,11 +28,13 @@ const {
   createLimitsCache,
   parseTimeMs,
   readCacheJson,
+  resolveTrackerDir,
   withLimitsCacheFallback,
 } = require("./limits-cache");
 const { fetchZcodeLimits } = require("./zcode-limits");
 const { fetchOpencodeGoLimits } = require("./opencode-go-limits");
 const { fetchCommandcodeLimits } = require("./commandcode-limits");
+const { fetchOpenkodoLimits } = require("./openkodo-limits");
 const { fetchDevinLimits, resolveDevinCacheIdentity } = require("./devin-limits");
 const { fetchQoderLimits, fetchQoderCnLimits, loadQoderAccountSelection, writeQoderLimitsCache, writeQoderActivityCache, readQoderLimitsCache, readQoderActivityCache, readQoderActivityRecord, withQoderCacheLock, activityUsersMatch, usageUserIdOf, activityCompatibleWithResult, canonicalQoderPlanLabel, isOrganizationAccountType, selectedCookieFingerprint, reconcileCompatibleWindowsWithDisk, pendingHasNewerCompatibleWindow, incomingActivityEstablishesDiskOrganization, qoderRpcRequest, QODER_ACTIVITY_CACHE_MAX_AGE_MS } = require("./qoder-limits");
 const { fetchDoubaoLimits, readDoubaoLimitsFallback } = require("./doubao-limits");
@@ -44,7 +46,13 @@ const { fetchDeepseekLimits } = require("./deepseek-limits");
 const { fetchMuseLimits, readMuseAuthMetadata } = require("./muse-limits");
 const { fetchProviderServiceStatus } = require("./provider-status");
 const { antigravityStatuslineExpiresAt } = require("./antigravity-statusline");
-const { fetchAntigravityLimits } = require("./antigravity-cli-limits");
+const {
+  fetchAntigravityLimits,
+  readAntigravityFallback,
+  refreshAntigravityObservation,
+  antigravityCliCacheExpiresAt,
+  resetAntigravityCliCache,
+} = require("./antigravity-cli-limits");
 const { resolveKimiProfile } = require("./kimi-profile");
 const { readSqliteJsonRows, readSqliteJsonRowsAsync } = require("./sqlite-reader");
 const {
@@ -52,6 +60,7 @@ const {
   whichBinary,
   isBinaryAvailable,
   commonGlobalBinDirectories,
+  statBinaryInDirs,
 } = require("./command-runner");
 
 const execFileAsync = promisify(cp.execFile);
@@ -85,6 +94,183 @@ let qoderCnCacheGeneration = 0;
 // Cache hits also record the selected account so a later in-flight poll
 // for a previous account cannot overwrite disk.
 let usageLimitsStartOrder = 0;
+// All provider selections sharing a tracker directory observe one Antigravity
+// CLI session and its disk snapshots. Live/sign-out/no-CLI transitions advance
+// an ordered fence by startOrder; fresh statusLine reads are ordered causally
+// by their own capture timestamp (`cached_at`) so reading a pre-existing
+// statusLine never cancels a concurrent manual refresh.
+const MAX_ANTIGRAVITY_OBSERVATION_DIRS = 64;
+const antigravityObservationByDir = new Map();
+
+function normalizeAntigravityDirKey(dir) {
+  const resolved = path.resolve(dir);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function cloneAntigravityResult(result) {
+  if (!result || typeof result !== "object") return null;
+  const copy = { ...result };
+  delete copy.provenance;
+  for (const key of ["primary_window", "secondary_window", "tertiary_window", "quaternary_window"]) {
+    if (copy[key] && typeof copy[key] === "object") copy[key] = { ...copy[key] };
+  }
+  return copy;
+}
+
+function getOrCreateAntigravityState(dirKey) {
+  let state = antigravityObservationByDir.get(dirKey);
+  if (!state) {
+    if (antigravityObservationByDir.size >= MAX_ANTIGRAVITY_OBSERVATION_DIRS) {
+      const oldestKey = antigravityObservationByDir.keys().next().value;
+      if (oldestKey !== undefined) antigravityObservationByDir.delete(oldestKey);
+    }
+    state = {
+      fenceSeq: 0,
+      fenceKind: null,
+      fenceCleared: false,
+      fenceOrder: 0,
+      fenceObservedAtMs: -Infinity,
+      fenceResultAtMs: -Infinity,
+      fenceCausalAtMs: -Infinity,
+      fenceSkippedStatuslineAtMs: null,
+      fenceResult: null,
+      statuslineSeq: 0,
+      statuslineOrder: 0,
+      statuslineAtMs: -Infinity,
+      statuslineResult: null,
+    };
+    antigravityObservationByDir.set(dirKey, state);
+  }
+  return state;
+}
+
+function recordAntigravityObservation(dirKey, startOrder, event) {
+  const state = getOrCreateAntigravityState(dirKey);
+  const kind = event?.kind || (event?.cleared ? "cleared" : "live");
+  const cleared = Boolean(event?.cleared) || kind === "cleared";
+  const observedAtMs = Number.isFinite(event?.observedAtMs) ? event.observedAtMs : Date.now();
+  const fenceAtMs = Number.isFinite(event?.fenceAtMs) ? event.fenceAtMs : observedAtMs;
+  const skippedStatuslineAtMs = Number.isFinite(event?.skippedStatuslineAtMs)
+    ? event.skippedStatuslineAtMs
+    : null;
+  const result = cloneAntigravityResult(event?.result);
+
+  if (kind === "statusline") {
+    if ((state.fenceKind === "cleared" || state.fenceCleared) && state.fenceCausalAtMs >= observedAtMs) {
+      return;
+    }
+    if (result && observedAtMs > state.statuslineAtMs) {
+      state.statuslineSeq += 1;
+      state.statuslineOrder = startOrder;
+      state.statuslineAtMs = observedAtMs;
+      state.statuslineResult = result;
+    }
+    return;
+  }
+
+  if (startOrder >= state.fenceOrder) {
+    state.fenceSeq += 1;
+    state.fenceKind = kind;
+    state.fenceCleared = cleared;
+    state.fenceOrder = startOrder;
+    state.fenceObservedAtMs = fenceAtMs;
+    state.fenceResultAtMs = observedAtMs;
+    state.fenceSkippedStatuslineAtMs = skippedStatuslineAtMs;
+    state.fenceCausalAtMs = Math.max(
+      fenceAtMs,
+      skippedStatuslineAtMs ?? -Infinity,
+    );
+    state.fenceResult = result;
+    if (cleared) {
+      state.statuslineOrder = 0;
+      state.statuslineAtMs = -Infinity;
+      state.statuslineResult = null;
+    } else if (
+      kind === "no_cli"
+      && result?.source === "local-statusline"
+      && !result.stale
+      && observedAtMs > state.statuslineAtMs
+    ) {
+      state.statuslineSeq += 1;
+      state.statuslineOrder = startOrder;
+      state.statuslineAtMs = observedAtMs;
+      state.statuslineResult = result;
+    }
+  }
+}
+
+function getSupersedingAntigravityObservation(tracker) {
+  const state = antigravityObservationByDir.get(tracker.dirKey);
+  if (!state) return null;
+
+  let fenceCandidate = null;
+  const fenceMatchesStatusline = tracker.ownKind === "statusline"
+    && state.fenceSeq > tracker.ownFenceSeq
+    && (
+      state.fenceKind === "cleared"
+      || state.fenceCleared
+      || (Number.isFinite(tracker.ownObservedAtMs) && state.fenceResultAtMs > tracker.ownObservedAtMs)
+      || (
+        Number.isFinite(tracker.ownObservedAtMs)
+        && Number.isFinite(state.fenceSkippedStatuslineAtMs)
+        && tracker.ownObservedAtMs <= state.fenceSkippedStatuslineAtMs
+      )
+    );
+  const fenceMatchesClearedFallback = tracker.ownKind === null
+    && state.fenceSeq > tracker.startFenceSeq
+    && (state.fenceKind === "cleared" || state.fenceCleared);
+  if (state.fenceResult && (state.fenceOrder > tracker.startOrder || fenceMatchesStatusline || fenceMatchesClearedFallback)) {
+    fenceCandidate = {
+      kind: state.fenceKind,
+      cleared: state.fenceCleared,
+      order: state.fenceOrder,
+      observedAtMs: state.fenceResultAtMs,
+      fenceAtMs: state.fenceCausalAtMs,
+      result: state.fenceResult,
+    };
+  }
+
+  let statuslineCandidate = null;
+  // Only a statusLine recorded *after* this poll started (by a different poll)
+  // can supersede it — a pre-existing future-skewed statusLine from an earlier
+  // poll must never lock out later polls or manual refreshes.
+  if (
+    state.statuslineResult
+    && Number.isFinite(state.statuslineAtMs)
+    && state.statuslineSeq > tracker.startStatuslineSeq
+    && state.statuslineOrder !== tracker.startOrder
+  ) {
+    const baselineMs = Number.isFinite(tracker.ownObservedAtMs)
+      ? tracker.ownObservedAtMs
+      : tracker.pollStartMs;
+    const skippedSameOrOlder = tracker.forceRefresh
+      && Number.isFinite(tracker.skippedStatuslineAtMs)
+      && state.statuslineAtMs <= tracker.skippedStatuslineAtMs;
+    const strictlyNewer = state.statuslineAtMs > baselineMs;
+    const sameInstantNewerPoll = state.statuslineAtMs === baselineMs
+      && state.statuslineOrder > tracker.startOrder;
+    if (!skippedSameOrOlder && (strictlyNewer || sameInstantNewerPoll)) {
+      statuslineCandidate = {
+        kind: "statusline",
+        order: state.statuslineOrder,
+        observedAtMs: state.statuslineAtMs,
+        result: state.statuslineResult,
+      };
+    }
+  }
+
+  if (!fenceCandidate) return statuslineCandidate;
+  if (!statuslineCandidate) return fenceCandidate;
+  if (
+    (fenceCandidate.kind === "cleared" || fenceCandidate.cleared || fenceCandidate.kind === "live")
+    && fenceCandidate.fenceAtMs >= statuslineCandidate.observedAtMs
+  ) {
+    return fenceCandidate;
+  }
+  return statuslineCandidate.observedAtMs > fenceCandidate.observedAtMs
+    ? statuslineCandidate
+    : fenceCandidate;
+}
 let qoderIntlFetchSeq = 0;
 let qoderCnFetchSeq = 0;
 let qoderIntlClaimedStartOrder = 0;
@@ -1086,7 +1272,7 @@ function persistQoderEditionResult(_data, { home, recordedIntl, recordedCn, star
 // LimitsSettingsStore.allProviders, and this payload all share it).
 const USAGE_LIMITS_PROVIDER_IDS = Object.freeze([
   "claude", "codex", "cursor", "gemini", "kimi", "kiro", "grok",
-  "copilot", "antigravity", "zcode", "opencodeGo", "commandCode",
+  "copilot", "antigravity", "zcode", "opencodeGo", "commandCode", "openkodo",
   "qoder", "qoderCn", "codingPlan", "agentPlan", "devin",
   "workbuddy", "workbuddyAi", "deepseek", "muse", "doubao", "customCredits",
 ]);
@@ -2929,7 +3115,7 @@ function readPlaintextCopilotOauthToken({ home }) {
   return readPlaintextCopilotAuth({ home })?.token || null;
 }
 
-function readMacosKeychainGenericPassword({ service, account, securityRunner } = {}) {
+function readMacosKeychainGenericPassword({ service, account, securityRunner, timeoutMs = 2000 } = {}) {
   const runner = typeof securityRunner === "function" ? securityRunner : cp.spawnSync;
   if (runner === cp.spawnSync && !fs.existsSync(MACOS_SECURITY_BIN)) return null;
   const args = ["find-generic-password", "-s", service];
@@ -2937,7 +3123,7 @@ function readMacosKeychainGenericPassword({ service, account, securityRunner } =
   args.push("-w");
   const result = runner(MACOS_SECURITY_BIN, args, {
     stdio: ["ignore", "pipe", "ignore"],
-    timeout: 2000,
+    timeout: timeoutMs,
     encoding: "utf8",
   });
   if (!result || result.error || result.status !== 0) return null;
@@ -2951,9 +3137,9 @@ function readMacosKeychainGenericPassword({ service, account, securityRunner } =
   return trimmed.length > 0 ? trimmed : null;
 }
 
-async function readMacosKeychainGenericPasswordAsync({ service, account, securityRunner } = {}) {
+async function readMacosKeychainGenericPasswordAsync({ service, account, securityRunner, timeoutMs = 2000 } = {}) {
   if (typeof securityRunner === "function") {
-    return readMacosKeychainGenericPassword({ service, account, securityRunner });
+    return readMacosKeychainGenericPassword({ service, account, securityRunner, timeoutMs });
   }
   if (!fs.existsSync(MACOS_SECURITY_BIN)) return null;
   const args = ["find-generic-password", "-s", service];
@@ -2961,7 +3147,7 @@ async function readMacosKeychainGenericPasswordAsync({ service, account, securit
   args.push("-w");
   try {
     const result = await execFileAsync(MACOS_SECURITY_BIN, args, {
-      timeout: 2000,
+      timeout: timeoutMs,
       encoding: "utf8",
     });
     const stdout =
@@ -3381,21 +3567,6 @@ async function fetchCopilotLimits({
   }
 }
 
-// Like statBinaryInDirs, but skips regular files without execute permission so
-// a stale non-executable copy earlier in the search order cannot shadow a
-// working kiro-cli later on.
-function findExecutableInDirs(binary, searchDirs) {
-  for (const dir of searchDirs) {
-    const candidate = path.join(dir, binary);
-    try {
-      if (!fs.statSync(candidate).isFile()) continue;
-      fs.accessSync(candidate, fs.constants.X_OK);
-      return candidate;
-    } catch (_error) {}
-  }
-  return null;
-}
-
 async function fetchKiroLimits({
   commandRunner,
   now = new Date(),
@@ -3413,13 +3584,13 @@ async function fetchKiroLimits({
   // (/usr/bin:/bin:...), so `which kiro-cli` misses installs in ~/.local/bin.
   // The fallback below probes the common global bin directories.
   let binaryPath = await whichBinary("kiro-cli", { commandRunner });
-  if (!binaryPath && process.platform !== "win32") {
+  if (!binaryPath && process.platform !== "win32" && platform !== "win32") {
     // Windows keeps the previous `where`-only lookup: the fallback there can
     // pick an extensionless or .cmd shim that a direct spawn cannot launch.
     const searchDirs = Array.isArray(globalBinDirs)
       ? globalBinDirs
-      : commonGlobalBinDirectories({ home });
-    binaryPath = findExecutableInDirs("kiro-cli", searchDirs);
+      : commonGlobalBinDirectories({ home, platform });
+    binaryPath = statBinaryInDirs("kiro-cli", searchDirs, platform, { allowCmdShim: false });
   }
   if (!binaryPath) {
     return trackedCredits
@@ -4102,6 +4273,7 @@ function cacheExpiresAtMs(data, fetchedAtMs) {
   const ttlExpiry = Math.min(
     fetchedAtMs + CACHE_TTL_MS,
     antigravityStatuslineExpiresAt(data?.antigravity),
+    antigravityCliCacheExpiresAt(data?.antigravity),
     creditCacheExpiresAtMs(data?.customCredits),
   );
   if (upcoming.length === 0) return ttlExpiry;
@@ -4275,7 +4447,7 @@ async function getUsageLimits(options = {}) {
   const nowMs = Date.now();
   // Unseen selections (a hidden set never requested before this process's
   // lifetime) simply miss — partitions are created lazily on first fetch.
-  if (!requestInvalidated && !qoderIdentityUnresolved && cache?.data && nowMs < cache.expiresAtMs) {
+  if (!options.forceRefresh && !requestInvalidated && !qoderIdentityUnresolved && cache?.data && nowMs < cache.expiresAtMs) {
     const overlappedInFlight = inFlightSelectionsAtStart.has(selection);
     const recordedIntl = !hiddenSet.has("qoder")
       ? recordQoderEditionSelection("intl", qoderAccount, startOrder, { claim: !overlappedInFlight })
@@ -4640,6 +4812,45 @@ async function fetchUsageLimitsUncached({
   // The outer timeout must use the actual in-flight identity. Rereading
   // auth.json could select a Cursor account already rejected by the exchange.
   let grokIdentity = null;
+  const readsAntigravity = !hiddenSet.has("antigravity") && env.TOKENTRACKER_DISABLE_ANTIGRAVITY_QUOTA !== "1";
+  const antigravityDirKey = normalizeAntigravityDirKey(resolveTrackerDir({ home, trackerDir }));
+  const antigravityState = antigravityObservationByDir.get(antigravityDirKey);
+  const antigravityTracker = {
+    dirKey: antigravityDirKey,
+    startOrder,
+    startFenceSeq: antigravityState?.fenceSeq ?? 0,
+    startStatuslineSeq: antigravityState?.statuslineSeq ?? 0,
+    pollStartMs: nowMs,
+    forceRefresh,
+    skippedStatuslineAtMs: null,
+    ownKind: null,
+    ownObservedAtMs: null,
+    ownFenceSeq: 0,
+  };
+  const isAntigravitySuperseded = () => Boolean(getSupersedingAntigravityObservation(antigravityTracker));
+  const observeAntigravity = (event) => {
+    const kind = event?.kind || (event?.cleared ? "cleared" : "live");
+    antigravityTracker.ownKind = kind;
+    antigravityTracker.ownObservedAtMs = Number.isFinite(event?.observedAtMs) ? event.observedAtMs : null;
+    if (kind === "statusline") {
+      antigravityTracker.ownFenceSeq = antigravityObservationByDir.get(antigravityTracker.dirKey)?.fenceSeq ?? 0;
+    }
+    recordAntigravityObservation(antigravityTracker.dirKey, startOrder, {
+      ...event,
+      skippedStatuslineAtMs: antigravityTracker.skippedStatuslineAtMs,
+    });
+    if (event?.cleared) {
+      // A sign-out or CLI removal with no statusLine is authoritative across selections.
+      for (const entry of Object.values(cacheBySelection)) {
+        if (entry.data?.antigravity?.configured) entry.expiresAtMs = 0;
+      }
+    } else if (event?.cliCleared) {
+      // Uninstalling or downgrading the CLI invalidates official-cli cached entries.
+      for (const entry of Object.values(cacheBySelection)) {
+        if (entry.data?.antigravity?.source === "official-cli") entry.expiresAtMs = 0;
+      }
+    }
+  };
   // What a hidden provider's Promise.all slot resolves to. Both shapes flow
   // through the same assembly branches as a genuinely unconfigured provider —
   // the CommandCode/Devin fulfilled branches keep the value verbatim, the
@@ -4649,7 +4860,7 @@ async function fetchUsageLimitsUncached({
   // (#956).
   const hiddenSentinel = Promise.resolve({ configured: false });
   const hiddenSettled = Promise.resolve({ status: "fulfilled", value: { configured: false } });
-  const [claudeResult, codexResult, cursor, kimi, gemini, kiro, antigravity, copilot, grok, zcode, opencodeGoRaw, qoder, qoderCn, codingPlan, agentPlan, commandCodeRaw, devinRaw, workbuddy, workbuddyAi, deepseek, muse, doubao, customCredits, claudeServiceStatus] = await Promise.all([
+  const [claudeResult, codexResult, cursor, kimi, gemini, kiro, antigravity, copilot, grok, zcode, opencodeGoRaw, qoder, qoderCn, codingPlan, agentPlan, commandCodeRaw, openkodoRaw, devinRaw, workbuddy, workbuddyAi, deepseek, muse, doubao, customCredits, claudeServiceStatus] = await Promise.all([
     claudeToken && !freshClaudeCache && !claudeRetryAtMs
       ? withProviderTimeout(fetchClaudeUsageLimits(claudeToken, { fetchImpl: providerFetch, maxAttempts: 1 }), "Claude", providerTimeoutMs).then(
           (value) => ({ status: "fulfilled", value }),
@@ -4676,10 +4887,29 @@ async function fetchUsageLimitsUncached({
     hiddenSet.has("antigravity") ? hiddenSentinel
       : env.TOKENTRACKER_DISABLE_ANTIGRAVITY_QUOTA === "1" ? { configured: false, limits_status: "disabled" }
       : withAbortableProviderTimeout(
-          (signal) => fetchAntigravityLimits({ home, trackerDir, env, platform, commandRunner, signal, forceRefresh }),
+          (signal) => fetchAntigravityLimits({
+            home,
+            trackerDir,
+            env,
+            platform,
+            commandRunner,
+            signal,
+            forceRefresh,
+            globalBinDirs,
+            providerTimeoutMs,
+            nowMs: injectedNowMs,
+            isCurrentGeneration: () => cacheGeneration === usageLimitsCacheGeneration,
+            isSuperseded: isAntigravitySuperseded,
+            onStart: ({ startMs, skippedStatuslineAtMs }) => {
+              if (Number.isFinite(startMs)) antigravityTracker.pollStartMs = startMs;
+              antigravityTracker.skippedStatuslineAtMs = skippedStatuslineAtMs;
+            },
+            onObservation: observeAntigravity,
+          }),
           "Antigravity",
           providerTimeoutMs,
-        ).catch(() => ({ configured: false, limits_status: "unavailable" })),
+        ).catch(() => readAntigravityFallback({ home, trackerDir, nowMs: injectedNowMs })
+          ?? { configured: false, limits_status: "unavailable" }),
     hiddenSet.has("copilot") ? hiddenSentinel : withProviderTimeout(fetchCopilotLimits({ home, env, fetchImpl: providerFetch, platform, securityRunner }), "GitHub Copilot", providerTimeoutMs)
       .catch((reason) => ({ configured: true, error: reason?.message || "Unknown error" })),
     hiddenSet.has("grok") ? hiddenSentinel : withProviderTimeout(fetchGrokLimits({
@@ -4815,6 +5045,7 @@ async function fetchUsageLimitsUncached({
         nowMs,
         platform,
         signal,
+        globalBinDirs,
         providerTimeoutMs,
       }),
       "Ark Coding Plan",
@@ -4827,6 +5058,7 @@ async function fetchUsageLimitsUncached({
         nowMs,
         platform,
         signal,
+        globalBinDirs,
         providerTimeoutMs,
       }),
       "Ark Agent Plan",
@@ -4841,6 +5073,16 @@ async function fetchUsageLimitsUncached({
     // timeouts (whoami, then credits+subscriptions) could hold the aggregate
     // ~2x longer than any sibling provider.
     hiddenSet.has("commandCode") ? hiddenSettled : withProviderTimeout(fetchCommandcodeLimits({ home, trackerDir, env, fetchImpl: providerFetch }), "CommandCode", providerTimeoutMs)
+      .then(
+        (value) => ({ status: "fulfilled", value }),
+        (reason) => ({ status: "rejected", reason }),
+      ),
+    // OpenKodo (openkodo.dev): rolling 5h + 7d caps plus the plan-month quota
+    // from the CLI's own usage endpoint, keyed by OPENKODO_API_KEY, a key saved
+    // in the Limits panel, or the openkodo CLI's config file. Window state lives
+    // server-side, so there is no local fallback. fetchOpenkodoLimits throws on
+    // auth expiry so the assemble step below can flag auth_action_required.
+    hiddenSet.has("openkodo") ? hiddenSettled : withProviderTimeout(fetchOpenkodoLimits({ home, trackerDir, env, platform, fetchImpl: providerFetch }), "OpenKodo", providerTimeoutMs)
       .then(
         (value) => ({ status: "fulfilled", value }),
         (reason) => ({ status: "rejected", reason }),
@@ -4898,6 +5140,7 @@ async function fetchUsageLimitsUncached({
         injectedNowMs,
         platform,
         signal,
+        globalBinDirs,
         providerTimeoutMs,
       }),
       "Muse Code",
@@ -4907,14 +5150,20 @@ async function fetchUsageLimitsUncached({
     // keyed by the desktop app's local session (DOUBAO_COOKIE env or decrypted
     // Chromium cookies). Limits-only — Doubao exposes no token accounting.
     hiddenSet.has("doubao") ? hiddenSentinel : withProviderTimeout(
-      fetchDoubaoLimits({ home, env, platform, fetchImpl: providerFetch, securityRunner, nowMs }),
+      fetchDoubaoLimits({ home, env, platform, fetchImpl: providerFetch, securityRunner, nowMs, forceRefresh }),
       "Doubao",
       providerTimeoutMs,
     ).catch(async (reason) => {
-      // The timeout race discards fetchDoubaoLimits' own cache fallback, so
-      // re-serve it here (readDoubaoLimitsFallback binds it to the active
-      // session); otherwise the error result keeps the section actionable.
-      const cached = await readDoubaoLimitsFallback({ home, env, platform, securityRunner, nowMs });
+      // Never re-prompt the macOS keychain after a timeout or rejection — only
+      // consult the cache fallback when a manual cookie can identify the session.
+      const cached = await readDoubaoLimitsFallback({
+        home,
+        env,
+        platform,
+        securityRunner,
+        nowMs,
+        allowKeychain: false,
+      });
       return cached || { configured: true, error: reason?.message || "Unknown error" };
     }),
     hiddenSet.has("customCredits") ? hiddenSentinel : fetchCustomCreditLimits({
@@ -5140,6 +5389,31 @@ async function fetchUsageLimitsUncached({
       : { configured: true, error: reason?.message || "Unknown error" };
   }
 
+  // OpenKodo: server-owned windows like CommandCode. A fulfilled
+  // `configured: false` means no key was found in the env, the panel store, or
+  // the CLI's config file; a rejected fetch with AUTH_EXPIRED flags
+  // auth_action_required so the panel offers the re-sign-in hint.
+  let openkodoObj;
+  if (openkodoRaw?.status === "fulfilled") {
+    const value = openkodoRaw.value;
+    openkodoObj = value && value.configured === false
+      ? value
+      : { ...value, stale: false, cached_at: new Date(nowMs).toISOString() };
+  } else {
+    const reason = openkodoRaw?.reason || null;
+    const authExpired = Boolean(
+      reason &&
+      (reason?.code === "AUTH_EXPIRED" ||
+        /rejected the API key|ok auth login|Not authenticated/i.test(reason?.message || "")),
+    );
+    const baseObj = {
+      configured: true,
+      error: reason?.message || "Unknown error",
+      ...(reason?.credential_source ? { credential_source: reason.credential_source } : {}),
+    };
+    openkodoObj = authExpired ? { ...baseObj, auth_action_required: "reauth" } : baseObj;
+  }
+
   // Devin: server-owned quota windows like CommandCode — a fulfilled
   // `configured: false` means no CLI credentials; a rejected fetch with
   // AUTH_EXPIRED flags auth_action_required for the re-sign-in hint, and a
@@ -5222,7 +5496,7 @@ async function fetchUsageLimitsUncached({
     // read path re-derives it from the local state DB.
     resolveWriteIdentity: (slot) => typeof slot.cache_identity === "string"
       ? slot.cache_identity
-      : resolveCursorCacheIdentity({ home, env }),
+      : resolveCursorCacheIdentity({ home, env, trackerDir }),
     resolveReadIdentity: () => {
       if (typeof cursorIdentity !== "string") cursorIdentity = resolveCursorCacheIdentity({ home, env, trackerDir });
       return cursorIdentity;
@@ -5415,6 +5689,20 @@ async function fetchUsageLimitsUncached({
     },
   });
 
+  // A newer Antigravity observation may have arrived while waiting on other
+  // providers or while the CLI probe was in flight.
+  const supersedingAntigravity = readsAntigravity
+    ? getSupersedingAntigravityObservation(antigravityTracker)
+    : null;
+  const antigravityEvalNowMs = injectedNowMs !== undefined
+    ? Math.max(injectedNowMs, supersedingAntigravity?.observedAtMs ?? -Infinity)
+    : Date.now();
+  const resolvedAntigravity = supersedingAntigravity
+    ? refreshAntigravityObservation(supersedingAntigravity.result, {
+        nowMs: antigravityEvalNowMs,
+        observedAtMs: supersedingAntigravity.observedAtMs,
+      })
+    : antigravity;
   const data = {
     fetched_at: new Date(nowMs).toISOString(),
     claude: claude.limits_status === "not_applicable" ? claude : withPlanLabel(claude, claudePlanType, "Claude"),
@@ -5427,7 +5715,7 @@ async function fetchUsageLimitsUncached({
     kimi: withPlanLabel(kimiWithCache, null, "Kimi"),
     gemini: withPlanLabel(geminiWithCache, geminiWithCache.account_plan, "Gemini"),
     kiro: withPlanLabel(kiroWithCache, kiroWithCache.plan_name, "Kiro"),
-    antigravity,
+    antigravity: resolvedAntigravity,
     copilot: withPlanLabel(copilotWithCache, copilotWithCache.plan_name, "Copilot"),
     // grok-limits already maps subscriptionTier to xAI's own product names
     // ("SuperGrok Heavy", "X Premium+", "API Key"). The shared normalization
@@ -5442,6 +5730,9 @@ async function fetchUsageLimitsUncached({
     // maps plan ids to the CLI's exact display strings, so skip the shared
     // Title-Case normalization ("Goat") and surface them as-is.
     commandCode: commandCodeObj,
+    // OpenKodo's `plan` string is already display-ready ("Free", "Pro") — the
+    // fetcher surfaces it verbatim like CommandCode's acronym brands.
+    openkodo: openkodoObj,
     // Devin's planName ("Pro", "Max") is already the official display name —
     // Title-Case normalization is still harmless and strips any brand prefix.
     devin: withPlanLabel(devinObj, devinObj?.plan_label, "Devin"),
@@ -5471,7 +5762,15 @@ async function fetchUsageLimitsUncached({
     if (provider.configured === false && Object.keys(provider).length === 1) continue;
     // These states have no quota observation to timestamp.
     if (["not_applicable", "disabled", "not_installed", "unavailable"].includes(provider.limits_status)) continue;
-    const provenance = providerProvenance(provider, data.fetched_at, nowMs);
+    const provenanceFetchedAt = providerName === "antigravity"
+      && supersedingAntigravity
+      && Number.isFinite(supersedingAntigravity.observedAtMs)
+      ? new Date(supersedingAntigravity.observedAtMs).toISOString()
+      : data.fetched_at;
+    const provenanceNowMs = providerName === "antigravity" && supersedingAntigravity
+      ? Math.max(nowMs, antigravityEvalNowMs)
+      : nowMs;
+    const provenance = providerProvenance(provider, provenanceFetchedAt, provenanceNowMs);
     if (providerName === "customCredits") {
       data.customCredits = creditReadingWithProvenance(provider, provenance);
       continue;
@@ -5489,7 +5788,7 @@ async function fetchUsageLimitsUncached({
   // anchored to poll start so a reset that elapsed mid-poll is not ignored.
   const servedAtMs = Date.now();
   const served = stripExpiredQoderUltimates(data, servedAtMs);
-  if (cacheGeneration === usageLimitsCacheGeneration) {
+  if (cacheGeneration === usageLimitsCacheGeneration && !supersedingAntigravity) {
     pruneSelectionPartitions(nowMs);
     const ttlExpiry = cacheExpiresAtMs(served, nowMs);
     const hasQoderUltimate = Boolean(
@@ -5531,6 +5830,9 @@ function pruneSelectionPartitions(nowMs) {
 
 function resetUsageLimitsCache({ invalidateInFlight = false } = {}) {
   if (invalidateInFlight) {
+    // Ordinary refreshes only discard quota. The binary fingerprint continues
+    // to identify a verified command, including a slow first-launch probe.
+    resetAntigravityCliCache();
     usageLimitsCacheGeneration += 1;
     lastQoderIntlAccountKey = "";
     lastQoderIntlPreviousKey = "";
@@ -5661,6 +5963,7 @@ module.exports = {
   fetchZcodeLimits,
   fetchOpencodeGoLimits,
   fetchCommandcodeLimits,
+  fetchOpenkodoLimits,
   fetchQoderLimits,
   fetchQoderCnLimits,
   readMacosKeychainGenericPasswordAsync,

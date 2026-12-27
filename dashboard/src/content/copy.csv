@@ -61,6 +61,8 @@ error.boundary.no_details,shared,*,ErrorBoundary,details,"No error details",,act
 error.boundary.action.reload,shared,*,ErrorBoundary,action_reload,"Reload",,active
 landing.screenshot.alt,landing,LandingPage,LandingPage,screenshot_alt,"TokenTracker dashboard screenshot",,active
 landing.nav.login,landing,LandingPage,LandingPage,nav_login,"LOGIN",,active
+landing.wrapped.create,landing,LandingPage,MarketingLanding,wrapped_create,"Get my {{year}} recap",,active
+landing.wrapped.desktop,landing,LandingPage,MarketingLanding,wrapped_desktop,"Desktop app",,active
 landing.nav.signup,landing,LandingPage,LandingPage,nav_signup,"SIGN UP",,active
 landing.install.command,landing,LandingPage,LandingPage,install_command,"npx --yes tokentracker-cli",,active
 landing.install.action.copy,landing,LandingPage,LandingPage,install_copy,"COPY COMMAND",,active
@@ -213,7 +215,7 @@ trend.monitor.predicted,ui,TrendMonitor,TrendMonitor,predicted_label,"Estimated"
 trend.zoom.open_aria,ui,TrendMonitor,TrendMonitor,zoom_open_aria,"Expand to full screen",,active
 trend.zoom.close_aria,ui,TrendMonitorZoomModal,TrendMonitorZoomModal,zoom_close_aria,"Close",,active
 trend.zoom.badge,ui,TrendMonitorZoomModal,TrendMonitorZoomModal,zoom_badge,"Trend Insight",,active
-trend.zoom.desc,ui,TrendMonitorZoomModal,TrendMonitorZoomModal,zoom_desc,"Hover any bar to inspect tokens, cost and conversations. Switch granularity to drill from months down to half-hours.",,active
+trend.zoom.desc,ui,TrendMonitorZoomModal,TrendMonitorZoomModal,zoom_desc,"Hover the chart to inspect tokens, cost and conversations. Switch from a full year down to half-hours.",,active
 trend.zoom.insight_badge,ui,TrendMonitorZoomModal,TrendMonitorZoomModal,zoom_insight_badge,"Insight",,active
 trend.zoom.tooltip.cost,ui,TrendMonitor,TrendMonitor,zoom_tooltip_cost,"cost",,active
 trend.zoom.tooltip.conversations,ui,TrendMonitor,TrendMonitor,zoom_tooltip_conversations,"conversations",,active
@@ -235,6 +237,38 @@ trend.zoom.insight.calm,ui,TrendMonitorZoomModal,TrendMonitorZoomModal,zoom_insi
 trend.zoom.insight.steady,ui,TrendMonitorZoomModal,TrendMonitorZoomModal,zoom_insight_steady,"A steady rhythm across {{active}} active stretches, cresting at {{peak}}. The kind of pace that ships things without drama.",,active
 trend.zoom.insight.heavy,ui,TrendMonitorZoomModal,TrendMonitorZoomModal,zoom_insight_heavy,"Heavy lifting: {{active}} stretches running hot, peaking at {{peak}}. This is output from someone who manufactures momentum instead of waiting for it.",,active
 trend.zoom.insight.massive,ui,TrendMonitorZoomModal,TrendMonitorZoomModal,zoom_insight_massive,"Industrial scale. A {{peak}} peak and throughput that never cools. At this volume you are not using the model, you are running a foundry.",,active
+trend.view.aria,ui,DashboardPage,TrendMonitor,aria,"Trend range",,active
+trend.view.period,ui,DashboardPage,TrendMonitor,period,"Period",,active
+trend.view.year,ui,DashboardPage,TrendMonitor,year,"Year",,active
+trend.view.year_aria,ui,DashboardPage,TrendMonitor,year_aria,"Daily usage over the last 12 months",,active
+trend.year.average,ui,DashboardPage,TrendMonitor,average,"7-day average",,active
+trend.year.daily,ui,DashboardPage,TrendMonitor,daily,"Daily total",,active
+trend.stat.average_hourly,ui,DashboardPage,TrendMonitor,average_hourly,"Avg per 30 min",,active
+trend.stat.average_daily,ui,DashboardPage,TrendMonitor,average_daily,"Daily average",,active
+trend.stat.average_monthly,ui,DashboardPage,TrendMonitor,average_monthly,"Monthly average",,active
+trend.stat.peak,ui,DashboardPage,TrendMonitor,peak,"Peak · {{when}}",,active
+trend.stat.change,ui,DashboardPage,TrendMonitor,change,"Last 30 days",,active
+trend.stat.change_hint,ui,DashboardPage,TrendMonitor,change_hint,"Last 30 days compared with the 30 days before",,active
+datepicker.pick_date,ui,DashboardPage,DatePicker,pick_date,"Pick a date",,active
+datepicker.pick_range,ui,DashboardPage,DatePicker,pick_range,"Pick a date range",,active
+datepicker.pick_month,ui,DashboardPage,DatePicker,pick_month,"Choose month",,active
+datepicker.prev_month,ui,DashboardPage,DatePicker,prev_month,"Previous month",,active
+datepicker.next_month,ui,DashboardPage,DatePicker,next_month,"Next month",,active
+datepicker.prev_year,ui,DashboardPage,DatePicker,prev_year,"Previous year",,active
+datepicker.next_year,ui,DashboardPage,DatePicker,next_year,"Next year",,active
+datepicker.presets,ui,DashboardPage,DatePicker,presets,"Quick ranges",,active
+datepicker.last_7,ui,DashboardPage,DatePicker,last_7,"Last 7 days",,active
+datepicker.last_30,ui,DashboardPage,DatePicker,last_30,"Last 30 days",,active
+datepicker.last_90,ui,DashboardPage,DatePicker,last_90,"Last 90 days",,active
+datepicker.this_month,ui,DashboardPage,DatePicker,this_month,"This month",,active
+datepicker.last_month,ui,DashboardPage,DatePicker,last_month,"Last month",,active
+datepicker.this_year,ui,DashboardPage,DatePicker,this_year,"This year",,active
+datepicker.last_12_months,ui,DashboardPage,DatePicker,last_12_months,"Last 12 months",,active
+datepicker.hour,ui,DashboardPage,DatePicker,hour,"Hour",,active
+datepicker.minute,ui,DashboardPage,DatePicker,minute,"Minute",,active
+sessions.filter.custom_range,ui,SessionsPage,SessionsPage,custom_range,"Session date range",,active
+cloud.export.range,ui,CloudUsageExport,CloudUsageExport,range,"Date range (UTC)",,active
+subscriptions.form.started_at_required,ui,SubscriptionSettingsCard,SubscriptionSettingsCard,started_at_required,"Choose a subscription date.",,active
 heatmap.title,ui,ActivityHeatmap,ActivityHeatmap,title,"Activity Heatmap",,active
 heatmap.empty,ui,ActivityHeatmap,ActivityHeatmap,empty_state,"No activity data yet.",,active
 heatmap.legend.less,ui,ActivityHeatmap,ActivityHeatmap,legend_less,"Less",,active
@@ -728,6 +762,8 @@ settings.menubar.launchAtLogin,ui,SettingsPage,SettingsPage,mb_login,"Launch at 
 settings.menubar.launchAtLoginHint,ui,SettingsPage,SettingsPage,mb_login_hint,"Start TokenTrackerBar automatically when you sign in to macOS.",,active
 settings.menubar.silentStart,ui,SettingsPage,SettingsPage,mb_silent_start,"Silent Start",,active
 settings.menubar.silentStartHint,ui,SettingsPage,SettingsPage,mb_silent_start_hint,"Stay in the menu bar/tray on next launch — no dashboard or pet.",,active
+settings.menubar.quitOnClose,ui,SettingsPage,SettingsPage,mb_quit_on_close,"Quit when closing the dashboard",,active
+settings.menubar.quitOnCloseHint,ui,SettingsPage,SettingsPage,mb_quit_on_close_hint,"Quit TokenTracker instead of keeping it in the system tray. This also stops the built-in server.",,active
 settings.menubar.syncNow,ui,SettingsPage,SettingsPage,mb_sync_now,"Sync now",,active
 settings.menubar.syncNowHint,ui,SettingsPage,SettingsPage,mb_sync_now_hint,"Trigger an immediate parse and upload of local AI tool logs.",,active
 settings.menubar.syncing,ui,SettingsPage,SettingsPage,mb_syncing,"Syncing…",,active
@@ -964,6 +1000,7 @@ limits.antigravity.status.unavailable,ui,LimitsPage,UsageLimitsPanel,status,Quot
 limits.antigravity.status.setup,ui,LimitsPage,UsageLimitsPanel,setup,Show quotas from the official CLI,,active
 limits.status.no_data,ui,LimitsPage,UsageLimitsPanel,status_no_data,"No live limit data returned",,active
 limits.opencodeGo.status.inactive,ui,LimitsPage,UsageLimitsPanel,opencode_go_status_inactive,"OpenCode Go subscription is inactive",,active
+limits.group.not_connected,ui,LimitsPage,UsageLimitsPanel,group_not_connected,"Not connected · {{count}}",,active
 limits.status.all_hidden,ui,LimitsPage,UsageLimitsPanel,status_all_hidden,"All limit providers are hidden. Open display settings to show them.",,active
 shared.time.now,shared,*,Shared,time_now,"now",,active
 shared.time.m_ago,shared,*,Shared,time_m_ago,"{{n}}m",,active
@@ -1677,10 +1714,30 @@ heatmap.tooltip.model_breakdown,ui,ActivityHeatmap,ActivityHeatmap,model_breakdo
 heatmap.tooltip.token_breakdown,ui,TrendMonitor,TrendMonitor,token_breakdown,"Token Breakdown",,active
 trend.monitor.empty,ui,DashboardPage,TrendMonitor,empty,"No data yet",,active
 trend.monitor.unsynced,ui,DashboardPage,TrendMonitor,unsynced,"Unsynced",,active
-wrapped.loading,ui,WrappedPage,WrappedPage,loading,"Loading…",,active
-wrapped.error,ui,WrappedPage,WrappedPage,error,"Couldn't load Wrapped: {{error}}",,active
-wrapped.empty,ui,WrappedPage,WrappedPage,empty,"No data for that year yet. Run `{{command}}` first.",,active
-wrapped.kicker,ui,WrappedPage,WrappedPage,kicker,"TokenTracker Wrapped",,active
+wrapped.shared_missing,dashboard,*,Wrapped,shared_missing,"This link is invalid or has been revoked.",,active
+wrapped.shared_error,dashboard,*,Wrapped,shared_error,"Couldn’t open this recap. Try again.",,active
+wrapped.shared_start,dashboard,*,Wrapped,shared_start,"See my year in review",,active
+wrapped.account_empty,dashboard,*,Wrapped,account_empty,"No synced usage is available for this year.",,active
+wrapped.account_error,dashboard,*,Wrapped,account_error,"Unable to read your synced devices. Check your sign-in and cloud access.",,active
+wrapped.local_action,dashboard,*,Wrapped,local_action,"View local records only",,active
+wrapped.account_edition,dashboard,*,Wrapped,account_edition,"{{year}} · All synced devices",,active
+wrapped.account_announcement,dashboard,*,Wrapped,account_announcement,"See your {{year}} AI activity across all synced devices. Save your badge and share your poster or interactive recap.",,active
+wrapped.open,dashboard,*,Wrapped,open,"Year in review",,active
+wrapped.collection,dashboard,*,Wrapped,collection,"Annual badges",,active
+wrapped.year,dashboard,*,Wrapped,year,"Year",,active
+wrapped.edition,dashboard,*,Wrapped,edition,"{{year}} · This device",,active
+wrapped.award_open,dashboard,*,Wrapped,award_open,"View {{year}} badge, {{name}}",,active
+wrapped.award_view,dashboard,*,Wrapped,award_view,"View badge",,active
+wrapped.all_awards,dashboard,*,Wrapped,all_awards,"Annual collection · {{count}} of {{total}}",,active
+wrapped.awards_note,dashboard,*,Wrapped,awards_note,"You earn the first badge you qualify for each year. Select a badge to see its requirements.",,active
+wrapped.back,dashboard,*,Wrapped,back,"Back",,active
+wrapped.announcement.title,dashboard,*,Wrapped,announcement.title,"Your year in AI is here",,active
+wrapped.announcement.description,dashboard,*,Wrapped,announcement.description,"Look back on {{year}} with AI. Save your badge and share your poster or interactive recap.",,active
+wrapped.announcement.action,dashboard,*,Wrapped,announcement.action,"See my recap",,active
+wrapped.loading,ui,WrappedPage,WrappedPage,loading,"Preparing your year in review…",,active
+wrapped.error,ui,WrappedPage,WrappedPage,error,"Couldn’t load your year in review ({{error}}).",,active
+wrapped.empty,ui,WrappedPage,WrappedPage,empty,"No activity recorded for this year. Run `{{command}}` first.",,active
+wrapped.kicker,ui,WrappedPage,WrappedPage,kicker,"TokenTracker Year in Review",,active
 wrapped.total_tokens,ui,WrappedPage,WrappedPage,total_tokens,"Total tokens",,active
 wrapped.summary,ui,WrappedPage,WrappedPage,summary,"Across {{conversations}} conversations, {{days}} active days, and {{tools}} tools",,active
 wrapped.top_tools,ui,WrappedPage,WrappedPage,top_tools,"Top tools",,active
@@ -1803,6 +1860,7 @@ limits.agentPlan.setupHint.snippet_status,ui,LimitsPage,UsageLimitsPanel,agent_p
 limits.provider.command_code,ui,LimitsPage,UsageLimitsPanel,provider_command_code,"Command Code",,active
 limits.label.command_code_5h,ui,LimitsPage,UsageLimitsPanel,command_code_5h,"5h",,active
 limits.label.command_code_weekly,ui,LimitsPage,UsageLimitsPanel,command_code_weekly,"Weekly",,active
+limits.label.command_code_monthly,ui,LimitsPage,UsageLimitsPanel,command_code_monthly,"Monthly",,active
 limits.commandCode.setupHint.title,ui,LimitsPage,UsageLimitsPanel,command_code_hint_title,"Connect Command Code",,active
 limits.commandCode.setupHint.subtitle,ui,LimitsPage,UsageLimitsPanel,command_code_hint_subtitle,"Reads your subscription usage from the official Command Code API with the same login as the cmd CLI.",,active
 limits.commandCode.setupHint.step1,ui,LimitsPage,UsageLimitsPanel,command_code_hint_step1,"Option 1 — sign in with the Command Code CLI (recommended): run the login command below. TokenTracker reuses that login with no restart.",,active
@@ -1830,6 +1888,7 @@ limits.provider.deepseek,ui,LimitsPage,UsageLimitsPanel,provider_deepseek,"DeepS
 limits.label.doubao_5h,ui,LimitsPage,UsageLimitsPanel,doubao_5h,"5h",,active
 limits.label.doubao_7d,ui,LimitsPage,UsageLimitsPanel,doubao_7d,"7d",,active
 limits.label.doubao_monthly,ui,LimitsPage,UsageLimitsPanel,doubao_monthly,"Monthly",,active
+limits.label.doubao_credits,ui,LimitsPage,UsageLimitsPanel,doubao_credits,"Credits",,active
 limits.label.devin_daily,ui,LimitsPage,UsageLimitsPanel,devin_daily,"Daily",,active
 limits.label.devin_weekly,ui,LimitsPage,UsageLimitsPanel,devin_weekly,"Weekly",,active
 limits.devin.setupHint.title,ui,LimitsPage,UsageLimitsPanel,devin_hint_title,"Connect Devin",,active
@@ -1859,7 +1918,7 @@ quota.close,ui,QuotaWidget,QuotaWidget,close,"Close widget",,active
 quota.close_hint,ui,QuotaWidget,QuotaWidget,close_hint,"Close widget; reopen from the tray menu",,active
 provider.display.workbuddy_ai,shared,*,*,name,"WorkBuddy AI",,active
 
-trend.monitor.pin_hint,dashboard,DashboardPage,TrendMonitor,hint,"Click a bar to pin and scroll details",,active
+trend.monitor.pin_hint,dashboard,DashboardPage,TrendMonitor,hint,"Click to pin details",,active
 trend.monitor.sessions,dashboard,DashboardPage,TrendMonitor,link,View related sessions,,active
 trend.monitor.model_sessions,dashboard,DashboardPage,TrendMonitor,link,View sessions for {{model}},,active
 cloud.nav,cloud,*,Cloud,text,"Cloud",,active
@@ -2165,8 +2224,6 @@ sessions.filter.model_search,ui,SessionsPage,SessionInsights,model_search,Search
 sessions.filter.model_empty,ui,SessionsPage,SessionInsights,model_empty,No matching models,,active
 sessions.filter.model_aria,ui,SessionsPage,SessionInsights,model_aria,Filter by session model,,active
 sessions.filter.range_custom,ui,SessionsPage,SessionInsights,range_custom,Custom,,active
-sessions.filter.from,ui,SessionsPage,SessionInsights,from,Sessions from,,active
-sessions.filter.to,ui,SessionsPage,SessionInsights,to,Sessions through,,active
 sessions.filter.clear,ui,SessionsPage,SessionInsights,clear,Clear filters,,active
 sessions.group.aria,ui,SessionsPage,SessionInsights,aria,Group sessions,,active
 sessions.group.time,ui,SessionsPage,SessionInsights,time,By date,,active
@@ -2239,8 +2296,6 @@ sessions.detail.resume_command,ui,SessionsPage,SessionDetailModal,resume_command
 sessions.performance.first_response_value_single,ui,SessionsPage,SessionDetailModal,first_response_single,{{seconds}}s · {{count}} sample,,active
 cloud.export.open,cloud,*,CloudUsageExport,text,"Export Cloud usage",,active
 cloud.export.description,cloud,*,CloudUsageExport,text,Daily totals · UTC dates · USD estimates,,active
-cloud.export.from,cloud,*,CloudUsageExport,text,"From (UTC)",,active
-cloud.export.to,cloud,*,CloudUsageExport,text,"To (UTC)",,active
 cloud.export.csv,cloud,*,CloudUsageExport,text,"Download CSV",,active
 cloud.export.json,cloud,*,CloudUsageExport,text,"Download JSON",,active
 cloud.export.busy,cloud,*,CloudUsageExport,text,"Checking Cloud access and preparing your file…",,active
@@ -2447,3 +2502,14 @@ whats_new.empty_description,ui,*,WhatsNewModal,empty_description,"Detailed relea
 whats_new.error_title,ui,*,WhatsNewModal,error_title,"Couldn't load release notes",,active
 whats_new.error_description,ui,*,WhatsNewModal,error_description,"Check your network or open GitHub Releases directly to read the full changelog.",,active
 whats_new.retry,ui,*,WhatsNewModal,retry,"Retry",,active
+provider.display.openkodo,ui,*,ProviderDisplay,openkodo,"OpenKodo",,active
+limits.provider.openkodo,ui,LimitsPage,UsageLimitsPanel,provider_openkodo,"OpenKodo",,active
+limits.label.openkodo_5h,ui,LimitsPage,UsageLimitsPanel,openkodo_5h,"5h",,active
+limits.label.openkodo_weekly,ui,LimitsPage,UsageLimitsPanel,openkodo_weekly,"Weekly",,active
+limits.label.openkodo_monthly,ui,LimitsPage,UsageLimitsPanel,openkodo_monthly,"Monthly",,active
+limits.openkodo.setupHint.title,ui,LimitsPage,UsageLimitsPanel,openkodo_hint_title,"Connect OpenKodo",,active
+limits.openkodo.setupHint.subtitle,ui,LimitsPage,UsageLimitsPanel,openkodo_hint_subtitle,"Reads your OpenKodo credit windows from the official OpenKodo API with the same login as the ok CLI.",,active
+limits.openkodo.setupHint.step1,ui,LimitsPage,UsageLimitsPanel,openkodo_hint_step1,"Option 1 — sign in with the OpenKodo CLI (recommended): run the login command below. TokenTracker reuses that login with no restart.",,active
+limits.openkodo.setupHint.step2,ui,LimitsPage,UsageLimitsPanel,openkodo_hint_step2,"Or save an API key here — TokenTracker uses it only for usage requests.",,active
+limits.openkodo.setupHint.snippet_login,ui,LimitsPage,UsageLimitsPanel,openkodo_hint_snippet_login,"ok auth login",,active
+limits.credits_usd.detail,ui,LimitsPage,UsageLimitsPanel,credits_usd_detail,"${{used}} / ${{limit}} used · ${{remaining}} left",Credit windows report allowance spent against a dollar cap rather than a request count,active

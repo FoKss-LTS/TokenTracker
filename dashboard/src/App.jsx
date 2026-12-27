@@ -10,7 +10,9 @@ import { LoginModalProvider } from "./contexts/LoginModalContext.jsx";
 import { cloudLoginNextPath } from "./lib/login-return-path.js";
 import { getBackendBaseUrl, getLeaderboardBaseUrl } from "./lib/config";
 import { isLocalDashboardHost } from "./lib/host-mode";
+import { getInsforgeConnectionHost } from "./lib/insforge-config";
 import { isMockEnabled } from "./lib/mock-mode";
+import { wrappedSignup } from "./lib/wrapped-events";
 import { isScreenshotModeEnabled } from "./lib/screenshot-mode";
 import { useCloudUsageSync } from "./hooks/use-cloud-usage-sync";
 import { CloudContextualPrompt } from "./components/cloud/CloudContextualPrompt.jsx";
@@ -128,6 +130,9 @@ export default function App() {
   const location = useLocation();
   const navigate = useNavigate();
   const insforge = useInsforgeAuth();
+  useEffect(() => {
+    if (insforge.signedIn) wrappedSignup(insforge.user);
+  }, [insforge.signedIn, insforge.user]);
   useCloudUsageSync();
   const lastPromptOwnerRef = useRef(null);
   useEffect(() => {
@@ -248,9 +253,12 @@ export default function App() {
     };
   }, [cloudAuthSignedIn, insforge]);
 
-  let gate = isLocalMode || mockEnabled || screenshotMode ? "dashboard" : "landing";
+  // The landing page presents the official service. A self-hosted web
+  // dashboard opens on its own data, or on sign-in, instead.
+  const selfHosted = Boolean(getInsforgeConnectionHost());
+  let gate = isLocalMode || mockEnabled || screenshotMode || selfHosted ? "dashboard" : "landing";
   if (normalizedPath === "/landing") gate = "landing";
-  if (normalizedPath === "/dashboard") gate = "dashboard";
+  if (normalizedPath === "/dashboard" || normalizedPath === "/wrapped") gate = "dashboard";
   if (isLeaderboardPath) gate = "dashboard";
   if (profileUserId) gate = "dashboard";
 
@@ -337,6 +345,8 @@ export default function App() {
     !isCheckoutPath &&
     !isSelfHostPath &&
     !profileUserId &&
+    // DevicePage signs visitors in itself and keeps the approval code.
+    normalizedPath !== "/device" &&
     normalizedPath !== "/login" &&
     normalizedPath !== "/reset-password" &&
     normalizedPath !== "/landing" &&
@@ -364,8 +374,7 @@ export default function App() {
     // confusion. Auth check happens inside DevicePage itself.
     content = <DevicePage />;
   } else if (normalizedPath === "/wrapped") {
-    // Year-end Wrapped page. Reads from /functions/tokentracker-wrapped
-    // (provided by the local CLI server) — no auth required.
+    // Private annual recap. Published snapshots have a separate anonymous reader.
     content = <WrappedPage />;
   } else if (gate === "landing") {
     content = <LandingPage signInUrl="/login" signUpUrl="/login" />;
@@ -417,12 +426,17 @@ export default function App() {
             <Suspense fallback={isLeaderboardPath || profileUserId ? <div aria-hidden className="min-h-screen" /> : null}>
               {content}
             </Suspense>
-            {!isLocalMode && !showSidebar && !hasLandingFooter && (
+            {!isLocalMode && !showSidebar && !hasLandingFooter && normalizedPath !== "/wrapped" && (
               <footer className="px-4 py-6"><LegalLinks /></footer>
             )}
             <Suspense fallback={null}>
               {showSidebar ? <CommandPalette /> : null}
-              {showSidebar && !publicMode ? <WhatsNewNotice publicMode={publicMode} /> : null}
+              {showSidebar && !publicMode ? (
+                <WhatsNewNotice
+                  publicMode={publicMode}
+                  announceWrapped={isDashboardDefaultPath && (isLocalMode || cloudAuthSignedIn) && !mockEnabled && !screenshotMode}
+                />
+              ) : null}
               <LoginModal />
               {!isLocalMode && <Analytics />}
               {!isLocalMode && <SpeedInsights />}

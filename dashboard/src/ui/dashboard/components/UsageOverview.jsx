@@ -1,7 +1,15 @@
-import { GlassActions, TabList, Tab } from "../../components/GlassControls.jsx";
+import { Control, GlassActions, TabList, Tab } from "../../components/GlassControls.jsx";
 import React, { useState, useEffect, useMemo, useRef } from "react";
+import { WrappedLink } from "../../../components/WrappedLink.jsx";
+import { useWrappedSource } from "../../../hooks/use-wrapped-report";
+import { safeGetItem, safeSetItem } from "../../../lib/safe-browser";
+import {
+  ackWrappedAnnouncedYear,
+  fetchWrappedAnnouncedYear,
+  toolbarYearKey,
+} from "../../../lib/wrapped-year";
 import { motion, useReducedMotion } from "motion/react";
-import { CalendarDays, ChevronDown, Info, Loader2, RefreshCw, SquareArrowOutUpRight } from "lucide-react";
+import { CalendarDays, ChevronDown, CirclePlay, Info, Loader2, RefreshCw, SquareArrowOutUpRight } from "lucide-react";
 
 // Solid (fill-based) monochrome all-tools mark — matches the fill-based
 // mono provider icons, unlike lucide's stroke-only Layers3. Drawn bold and
@@ -31,7 +39,7 @@ import { useTokenFormat } from "../../../hooks/useTokenFormat.js";
 import { copy, getCopyLocale } from "../../../lib/copy";
 import { CURRENCY_USD, getCurrencySymbol } from "../../../lib/currency";
 import { formatProviderDisplayName } from "../../../lib/provider-display";
-import { DateRangePopover, formatDateShort, getDateFnsLocale } from "./DateRangePopover.jsx";
+import { DatePopup, DateRangePanel, formatDateShort, getDateFnsLocale } from "../../components/DatePicker.jsx";
 import { ProviderIcon } from "./ProviderIcon.jsx";
 import { formatUsdCurrency } from "../../../lib/format";
 import {
@@ -213,7 +221,7 @@ function ProviderDistributionSkeleton() {
       className="space-y-6"
     >
       <div className="h-1.5 w-full rounded-full bg-oai-gray-100 dark:bg-oai-gray-800 animate-pulse motion-reduce:animate-none" />
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(140px,1fr))] gap-3">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-[repeat(auto-fill,minmax(140px,1fr))]">
         {[0, 1, 2, 3].map((index) => (
           <div
             key={index}
@@ -253,6 +261,7 @@ export function UsageOverview({
   customRangeOpen,
   onCustomRangeOpenChange,
   onOpenShare,
+  wrappedHref,
   from,
   to,
   deviceOptions = [],
@@ -281,7 +290,7 @@ export function UsageOverview({
   const periodRangeLabel = period === "custom" && allowTimes && customTimes && from && to
     ? `${formatDateShort(from, dateLocale)} ${customTimes.start} – ${from === to ? "" : formatDateShort(to, dateLocale) + " "}${customTimes.end}`
     : period !== "day" && from && to
-      ? `${formatDateShort(from, dateLocale)} — ${formatDateShort(to, dateLocale)}`
+      ? `${formatDateShort(from, dateLocale)} – ${formatDateShort(to, dateLocale)}`
       : null;
   // The digit-by-digit Counter renders at a fixed 72px and would clip on
   // phones. Below sm we drop it and render the plain value, which scales
@@ -321,6 +330,57 @@ export function UsageOverview({
   const showSummarySkeleton = summaryLoading && !hasSummary;
   // Only offered when a provider was split into profiles: one option is "All".
   const showProfileSelect = profileOptions.length > 1;
+  const wrappedSource = useWrappedSource();
+  const wrappedToolbarKey = wrappedSource.scope === "loading" ? null : toolbarYearKey(wrappedSource);
+  const currentYear = new Date().getFullYear();
+  const [dismissedRecord, setDismissedRecord] = useState(() => ({
+    key: wrappedToolbarKey,
+    year: wrappedToolbarKey ? Number(safeGetItem(wrappedToolbarKey)) || 0 : 0,
+  }));
+  const dismissTimerRef = useRef(null);
+  const checkedToolbarKeyRef = useRef(null);
+  const dismissedYear = dismissedRecord.key === wrappedToolbarKey
+    ? dismissedRecord.year
+    : (wrappedToolbarKey ? Number(safeGetItem(wrappedToolbarKey)) || 0 : 0);
+  useEffect(() => () => {
+    if (dismissTimerRef.current != null) window.clearTimeout(dismissTimerRef.current);
+  }, []);
+  useEffect(() => {
+    if (!wrappedHref || !wrappedSource.localHost || !wrappedToolbarKey || dismissedYear >= currentYear) {
+      return undefined;
+    }
+    if (checkedToolbarKeyRef.current === wrappedToolbarKey) return undefined;
+    let completed = false;
+    checkedToolbarKeyRef.current = wrappedToolbarKey;
+    const controller = new AbortController();
+    fetchWrappedAnnouncedYear(wrappedToolbarKey, { signal: controller.signal }).then((remoteYear) => {
+      if (controller.signal.aborted) return;
+      completed = true;
+      if (remoteYear <= dismissedYear) return;
+      safeSetItem(wrappedToolbarKey, String(remoteYear));
+      setDismissedRecord({ key: wrappedToolbarKey, year: remoteYear });
+    });
+    return () => {
+      controller.abort();
+      if (!completed && checkedToolbarKeyRef.current === wrappedToolbarKey) {
+        checkedToolbarKeyRef.current = null;
+      }
+    };
+  }, [wrappedHref, wrappedSource.localHost, wrappedToolbarKey, dismissedYear, currentYear]);
+  const showWrappedButton = Boolean(wrappedHref && wrappedToolbarKey && dismissedYear < currentYear);
+  const handleWrappedToolbarClick = () => {
+    if (!wrappedToolbarKey) return;
+    safeSetItem(wrappedToolbarKey, String(currentYear));
+    if (wrappedSource.localHost) {
+      void ackWrappedAnnouncedYear(wrappedToolbarKey, currentYear);
+    }
+    // Defer unmount so browsers finish opening the target="_blank" tab first.
+    if (dismissTimerRef.current != null) window.clearTimeout(dismissTimerRef.current);
+    dismissTimerRef.current = window.setTimeout(() => {
+      setDismissedRecord({ key: wrappedToolbarKey, year: currentYear });
+    }, 0);
+  };
+  const wrapActions = showWrappedButton && (deviceOptions.length > 1 || showProfileSelect);
   const showProviderSkeleton = providersLoading && !fleetData.some(hasProviderModels);
 
   // A new time/device scope collapses back to the card grid — drill-down
@@ -409,7 +469,7 @@ export function UsageOverview({
         ) : null}
         {/* Header: Period Tabs + Refresh. Tabs are a single horizontal-scroll
             strip (never wrap into stacked rows); actions stay pinned right. */}
-        <div className="tt-period-row flex items-center gap-2 mb-6">
+        <div className={`tt-period-row flex items-center gap-2 mb-6 ${wrapActions ? "flex-wrap [&>.tt-period-tabs]:basis-auto" : ""}`}>
           <TabList scrollable value={period} ref={tablistRef} role="tablist" aria-label={copy("usage.overview.tablist_aria")} onKeyDown={handleTablistKeyDown} className="tt-period-tabs flex flex-1 min-w-0 gap-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {tabs.map((p) => {
               const isActive = period === p.key;
@@ -446,21 +506,16 @@ export function UsageOverview({
                       <CalendarDays className="tt-period-calendar" size={14} aria-hidden />
                       <span className="tt-period-custom">{customLabel}</span>
                     </Popover.Trigger>
-                    <Popover.Portal>
-                      <Popover.Positioner sideOffset={8} side="bottom" align="start" className="!z-[9999]">
-                        <Popover.Popup className="bg-white dark:bg-oai-gray-900 border border-oai-gray-200 dark:border-oai-gray-700 rounded-xl shadow-lg">
-                          <DateRangePopover
-                            from={customFrom}
-                            to={customTo}
-                            allowTimes={allowTimes}
-                            times={customTimes}
-                            numberOfMonths={isCompactSummary ? 1 : 2}
-                            onApply={onCustomRangeApply}
-                            onCancel={() => onCustomRangeOpenChange?.(false)}
-                          />
-                        </Popover.Popup>
-                      </Popover.Positioner>
-                    </Popover.Portal>
+                    <DatePopup>
+                      <DateRangePanel
+                        from={customFrom || from}
+                        to={customTo || to}
+                        allowTimes={allowTimes}
+                        times={customTimes}
+                        onApply={onCustomRangeApply}
+                        onCancel={() => onCustomRangeOpenChange?.(false)}
+                      />
+                    </DatePopup>
                   </Popover.Root>
                 );
               }
@@ -480,7 +535,7 @@ export function UsageOverview({
               );
             })}
           </TabList>
-          <div className="tt-period-actions flex items-center gap-1.5 shrink-0">
+          <div className={`tt-period-actions flex items-center gap-1.5 shrink-0 ${wrapActions ? "ml-auto max-w-full flex-wrap justify-end max-sm:w-full" : ""}`}>
             {/* Data-scope labeling (issue 979 / unify with device filter):
                 When both local and account scopes are live, DashboardPage folds
                 This device / Account-wide into the device Select below — no
@@ -519,6 +574,20 @@ export function UsageOverview({
                 className="h-8 px-3 text-xs font-medium rounded-md border-oai-gray-300 dark:border-oai-gray-700 bg-oai-white dark:bg-oai-gray-900 text-oai-black dark:text-oai-white hover:border-oai-brand hover:text-oai-brand hover:[&_svg]:text-oai-brand transition-colors duration-200"
               />
             ) : null}
+            {showWrappedButton && (
+              <Control
+                as={WrappedLink}
+                to={wrappedHref}
+                onClick={handleWrappedToolbarClick}
+                draggable={false}
+                aria-label={copy("wrapped.open")}
+                title={copy("wrapped.open")}
+                className="inline-flex h-8 w-8 sm:w-auto sm:px-3 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-oai-gray-300 dark:border-oai-gray-700 bg-oai-white dark:bg-oai-gray-900 text-xs font-medium text-oai-black dark:text-oai-white no-underline transition-colors hover:border-oai-brand hover:text-oai-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand"
+              >
+                <CirclePlay className="h-4 w-4" aria-hidden />
+                <span className="hidden sm:inline">{copy("wrapped.open")}</span>
+              </Control>
+            )}
             <GlassActions
               label={copy("nav.usage")}
               actions={[
@@ -596,7 +665,7 @@ export function UsageOverview({
             </div>
           )}
           {periodRangeLabel ? (
-            <div className="mt-3 flex flex-col items-center gap-1 text-[11px] leading-snug text-oai-gray-400 dark:text-oai-gray-500">
+            <div className="mt-3 flex flex-col items-center gap-1 text-[11px] leading-snug text-oai-gray-500 dark:text-oai-gray-400">
               <span className="tabular-nums">{periodRangeLabel}</span>
               {showCrossMonthHint ? (
                 <span>{copy("usage.overview.week_cross_month_hint")}</span>
@@ -655,7 +724,7 @@ export function UsageOverview({
             <div>
             {/* Provider Cards — responsive grid keeps cells equal-width so the
                 last row never stretches when the count doesn't divide evenly. */}
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(140px,1fr))] gap-3">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-[repeat(auto-fill,minmax(140px,1fr))]">
               <button
                 type="button"
                 aria-expanded={activeProvider === ALL_PROVIDERS_KEY}
@@ -685,7 +754,7 @@ export function UsageOverview({
                 <div className="text-lg font-semibold text-oai-black dark:text-oai-white tabular-nums">
                   {FULL_SHARE_LABEL}
                 </div>
-                <div className="mt-0.5 text-[11px] text-oai-gray-400 dark:text-oai-gray-400 tabular-nums">
+                <div className="mt-0.5 text-[11px] text-oai-gray-500 dark:text-oai-gray-400 tabular-nums">
                   {copy("usage.overview.model_count", { count: allModels.length })}
                 </div>
               </button>
@@ -716,12 +785,12 @@ export function UsageOverview({
                   >
                     <div className="flex items-center gap-1.5 mb-1 min-w-0">
                       <ProviderIcon provider={provider.label} size={15} color={color} className="text-oai-gray-700 dark:text-oai-gray-300 shrink-0" />
-                      <span className="text-sm font-medium text-oai-black dark:text-oai-white truncate" title={displayLabel}>{displayLabel}</span>
+                      <span className="text-xs sm:text-sm font-medium text-oai-black dark:text-oai-white truncate" title={displayLabel}>{displayLabel}</span>
                     </div>
                     <div className="text-lg font-semibold text-oai-black dark:text-oai-white tabular-nums">
                       {percentLabel}%
                     </div>
-                    <div className="mt-0.5 text-[11px] text-oai-gray-400 dark:text-oai-gray-400 tabular-nums">
+                    <div className="mt-0.5 text-[11px] text-oai-gray-500 dark:text-oai-gray-400 tabular-nums">
                       {copy("usage.overview.model_count", { count: provider.models.length })}
                     </div>
                   </button>
@@ -821,7 +890,7 @@ function ModelTokenSplits({ tokens }) {
         const value = Math.max(0, Number(tokens?.[def.key]) || 0);
         return (
           <span key={def.key} className="inline-flex items-baseline gap-1 text-[11px] tabular-nums">
-            <span className="text-oai-gray-400 dark:text-oai-gray-500">{copy(def.labelKey)}</span>
+            <span className="text-oai-gray-500 dark:text-oai-gray-400">{copy(def.labelKey)}</span>
             <span
               title={formatTokensTooltip(value)}
               className="text-oai-gray-600 dark:text-oai-gray-300"
@@ -928,7 +997,7 @@ function ModelRowHeader({ model, tokensLabel, costLabel, unpricedLabel, costHint
             <ChevronDown
               size={14}
               aria-hidden
-              className={`shrink-0 text-oai-gray-400 transition-transform duration-200 ease-out motion-reduce:transition-none dark:text-oai-gray-500 ${
+              className={`shrink-0 text-oai-gray-500 transition-transform duration-200 ease-out motion-reduce:transition-none dark:text-oai-gray-400 ${
                 isExpanded ? "rotate-180" : ""
               }`}
             />
@@ -1045,7 +1114,7 @@ function AllModelsSection({ models }) {
 
 function DevinPricingNotice() {
   return (
-    <p className="mb-3 text-[10px] leading-snug text-oai-gray-400 dark:text-oai-gray-500">
+    <p className="mb-3 text-[10px] leading-snug text-oai-gray-500 dark:text-oai-gray-400">
       <span className="font-medium text-oai-gray-500 dark:text-oai-gray-400">
         {copy("usage.overview.devin_notice_title")}.
       </span>{" "}
@@ -1056,7 +1125,7 @@ function DevinPricingNotice() {
 
 function KiroEstimateNotice() {
   return (
-    <p className="mb-3 text-[10px] leading-snug text-oai-gray-400 dark:text-oai-gray-500">
+    <p className="mb-3 text-[10px] leading-snug text-oai-gray-500 dark:text-oai-gray-400">
       <span className="font-medium text-oai-gray-500 dark:text-oai-gray-400">
         {copy("usage.overview.kiro_notice_title")}.
       </span>{" "}
@@ -1079,7 +1148,7 @@ function RequestOnlyNotice({ providers }) {
     )
     .join(copy("usage.overview.request_only_separator"));
   return (
-    <p className="mt-3 inline-flex max-w-full items-center gap-1.5 text-[10px] leading-snug text-oai-gray-400 dark:text-oai-gray-500">
+    <p className="mt-3 inline-flex max-w-full items-center gap-1.5 text-[10px] leading-snug text-oai-gray-500 dark:text-oai-gray-400">
       <Info size={12} strokeWidth={2} className="shrink-0 -translate-y-[2px] opacity-80" aria-hidden="true" />
       <span>{copy("usage.overview.request_only_note", { items })}</span>
     </p>
@@ -1111,7 +1180,7 @@ function ProviderExpandedSection({ provider, color, providerHeading, contextSour
                           {contextSource && breakdownLoading && (
                             <Loader2
                               size={12}
-                              className="text-oai-gray-400 dark:text-oai-gray-500 animate-spin shrink-0"
+                              className="text-oai-gray-500 dark:text-oai-gray-400 animate-spin shrink-0"
                               aria-label={copy("dashboard.context_breakdown.loading_aria")}
                             />
                           )}
@@ -1138,7 +1207,7 @@ function ProviderExpandedSection({ provider, color, providerHeading, contextSour
                             SQLite generation metadata when available, falling back to
                             a ~4-char/token estimate for raw transcripts. */}
                         {isAntigravity && (
-                          <p className="mb-3 text-[10px] leading-snug text-oai-gray-400 dark:text-oai-gray-500">
+                          <p className="mb-3 text-[10px] leading-snug text-oai-gray-500 dark:text-oai-gray-400">
                             <span className="font-medium text-oai-gray-500 dark:text-oai-gray-400">
                               {copy("usage.overview.antigravity_notice_title")}.
                             </span>{" "}

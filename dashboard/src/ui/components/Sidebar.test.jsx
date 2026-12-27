@@ -2,8 +2,9 @@ import React from "react";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { AppLayout } from "./Sidebar.jsx";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as hostMode from "../../lib/host-mode";
+import { AppLayout, getNavGroups } from "./Sidebar.jsx";
 
 const LABELS = {
   "nav.group.general": "General",
@@ -71,6 +72,21 @@ function renderLayout() {
     </MemoryRouter>,
   );
 }
+
+describe("self-hosted navigation", () => {
+  const ids = () => getNavGroups().flatMap((group) => group.items.map((item) => item.id));
+  afterEach(() => { delete window.__TOKENTRACKER_RUNTIME_CONFIG__; vi.restoreAllMocks(); });
+
+  it("leaves out pages a self-hosted backend does not serve", () => {
+    expect(ids()).toEqual(expect.arrayContaining(["leaderboard", "achievements"]));
+    window.__TOKENTRACKER_RUNTIME_CONFIG__ = { baseUrl: "https://tokens.example.org", anonKey: `h.${btoa(JSON.stringify({ role: "anon" }))}.s` };
+    // jsdom runs on localhost: badges earned on this device still show.
+    expect(ids()).not.toContain("leaderboard");
+    expect(ids()).toContain("achievements");
+    vi.spyOn(hostMode, "isLocalDashboardHost").mockReturnValue(false);
+    expect(ids()).not.toContain("achievements");
+  });
+});
 
 describe("AppLayout sidebar controls", () => {
   beforeEach(() => {
@@ -187,5 +203,27 @@ describe("AppLayout sidebar controls", () => {
     expect(document.body.style.overflow).toBe("");
     expect(document.activeElement).toBe(mainContent);
     expect(document.activeElement).not.toBe(openButton);
+  });
+
+  it("shows the GitHub icon and star count in the sidebar when already starred", async () => {
+    desktopMatches = true;
+    renderLayout();
+
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("tokentracker:github-star-updated", {
+        detail: {
+          repo: "xiufengsun/TokenTracker",
+          starred: true,
+          stars: 2393,
+          canStar: true,
+          fallbackLinkNeeded: false,
+        },
+      }));
+    });
+
+    const link = screen.getByRole("link", { name: "GitHub Stars (2393)" });
+    expect(link).toHaveTextContent("2393");
+    expect(link).not.toHaveTextContent("Star");
+    expect(link.querySelector("svg")).toBeTruthy();
   });
 });

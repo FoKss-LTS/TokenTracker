@@ -1,3 +1,7 @@
+import { hourlySchema, installInvalidation } from "./hourly-schema";
+import snapshotOwner from "../../migrations/0083_snapshot_owner.sql?raw";
+import resetScope from "../../migrations/0054_live_reset_token_scope.sql?raw";
+import historyWindows from "../../migrations/0050_community_history_windows.sql?raw";
 import limitsSchema from "../../migrations/0058_device_limits.sql?raw";
 import resetBanks from "../../migrations/0076_device_limit_reset_banks.sql?raw";
 import { dispatchReports } from "../src/reports";
@@ -78,12 +82,15 @@ function bucket(total: number, conversations = 1) {
 }
 describe("Worker device flow and ingest", () => {
   beforeAll(async () => {
-    for (const sql of [hourly, auth, schema, resets, billing, reports, limitsSchema, resetBanks, usageSeparation]) {
+    for (const sql of [hourly, auth, schema, resets, billing, reports, snapshotOwner, limitsSchema, resetBanks, usageSeparation, historyWindows]) {
       for (const statement of sql
         .replace(/^--.*$/gm, "")
         .split(";")
         .filter((s) => s.trim()))
         await env.DB.prepare(statement).run();
+    }
+    for (const ddl of resetScope.trim().split(/;\s*(?=CREATE |INSERT OR IGNORE INTO device_reset_scope_build|$)/)) {
+      if(ddl.trim()) await env.DB.prepare(ddl).run();
     }
     // The migration contains SQLite trigger bodies; keep each BEGIN ... END intact.
     const rollupStatements = rollups
@@ -94,6 +101,8 @@ describe("Worker device flow and ingest", () => {
     for (const statement of rollupStatements.filter((s) => s.trim()))
       await env.DB.prepare(statement).run();
   for(const ddl of costSchema.replace(/^--.*$/gm,"").split(";").filter(v=>v.trim())) await env.DB.prepare(ddl).run();
+    await hourlySchema(env.DB);
+    await installInvalidation(env.DB, true);
     for (const trigger of guards
       .slice(guards.indexOf("CREATE TRIGGER"))
       .trim()
@@ -239,6 +248,166 @@ describe("Worker device flow and ingest", () => {
       ).first("n"),
     ).toBe(0);
   });
+
+  it("restores a packed key before a correction and preserves the original creation time", async () => {
+    const owner = await start("archive-owner");
+    const issued = await post("device-token-issue", { machine_id: "archive-machine" }, owner);
+    const { token } = await issued.json<{ token: string }>();
+    const upload_id = crypto.randomUUID();
+    const send = (n: number) => post("ingest", { upload_id, buckets: [bucket(n)] }, token);
+    expect((await send(42)).status).toBe(200);
+    const row = () => env.DB.prepare("SELECT created_at,updated_at,total_tokens FROM hourly_usage WHERE user_id='archive-owner'").all();
+    const original = (await row()).results;
+    const pack = () => env.DB.prepare("INSERT INTO hourly_pack SELECT * FROM hourly_pack WHERE user_id='archive-owner'").run();
+    await pack();
+    expect((await send(42)).status).toBe(200);
+    expect((await row()).results).toEqual(original);
+    await pack();
+    expect((await send(0)).status).toBe(200);
+    expect((await row()).results).toMatchObject([{ created_at: original[0].created_at, total_tokens: 0 }]);
+    expect(await env.DB.prepare("SELECT 1 FROM hourly_series WHERE user_id='archive-owner'").first()).toBeNull();
+  });
+
+  it("leaves unchanged packed hours archived in a new window but reopens corrections and ties", async () => {
+    const owner = await start("churn-owner");
+    const issued = await post("device-token-issue", { machine_id: "churn-machine" }, owner);
+    const { token } = await issued.json<{ token: string }>();
+    let written = 0;
+    const DB = {
+      prepare: (sql: string) => env.DB.prepare(sql),
+      batch: async (statements: D1PreparedStatement[]) => {
+        const results = await env.DB.batch(statements);
+        for (const { meta } of results) written += meta.rows_written;
+        return results;
+      },
+    } as D1Database;
+    const upload = async (buckets: Record<string, unknown>[]) => {
+      // Admit a separate upload window every time.
+      await env.DB.prepare(`UPDATE tokentracker_cloud_machines SET last_upload_at='2020-01-01T00:00:00.000000Z',
+        upload_window_until=NULL,upload_id=NULL WHERE user_id='churn-owner'`).run();
+      written = 0;
+      const res = await post("ingest", { upload_id: crypto.randomUUID(), buckets }, token, { DB });
+      expect(await res.json()).toMatchObject({ ok: true, inserted: buckets.length });
+      return written;
+    };
+    const pack = () => env.DB.prepare("INSERT INTO hourly_pack SELECT * FROM hourly_pack WHERE user_id='churn-owner'").run();
+    const hot = () => env.DB.prepare("SELECT count(*) n FROM tokentracker_hourly WHERE user_id='churn-owner' AND device_id<>'peer'").first("n");
+    const all = async () => (await env.DB.prepare("SELECT * FROM hourly_usage WHERE user_id='churn-owner' ORDER BY device_id,hour_start").all()).results;
+    const rows = Array.from({ length: 50 }, (_, i) => ({
+      ...bucket(42 + i), total_cost_usd: 0.5, hour_start: new Date(Date.parse(at) - i * 1_800_000).toISOString(),
+    }));
+    await upload(rows);
+    await pack();
+    const before = await all();
+    expect(await upload(rows)).toBeLessThanOrEqual(2);
+    expect(await hot()).toBe(0);
+    expect(await all()).toEqual(before);
+
+    // Every stored value counts, including one that leaves the total unchanged.
+    await upload([{ ...rows[0], total_cost_usd: 0.75 }, rows[1], { ...rows[2], input_tokens: 3, total_tokens: 3 }]);
+    expect(await hot()).toBe(2);
+    expect(await all()).toHaveLength(50);
+    expect((await all()).filter((r) => r.total_cost_usd === "0.75" || r.total_tokens === 3)).toHaveLength(2);
+    await pack();
+
+    // A second device at the same hour can still lose a tie on updated_at.
+    await env.DB.prepare(`INSERT INTO tokentracker_hourly SELECT user_id,'peer',source,model,hour_start,input_tokens,
+      cached_input_tokens,cache_creation_input_tokens,output_tokens,reasoning_output_tokens,total_tokens,billable_total_tokens,
+      conversations,created_at,updated_at,total_cost_usd,cost_coverage FROM hourly_archive
+      WHERE user_id='churn-owner' AND total_tokens=43`).run();
+    for (const packed of [false, true]) {
+      if (packed) await pack();
+      await upload([rows[1], rows[5]]);
+      expect(await hot()).toBe(1);
+    }
+  });
+
+  it("bounds D1 writes on retries without losing corrections or cross-device ties", async () => {
+    const owner = await start("replay-owner");
+    const issued = await post("device-token-issue", {
+      machine_id: "replay-machine", device_name: "replay",
+    }, owner);
+    const { token, device_id } = await issued.json<{ token: string; device_id: string }>();
+    const upload_id = crypto.randomUUID();
+    let written = 0;
+    const measured = {
+      prepare: (sql: string) => env.DB.prepare(sql),
+      batch: async (statements: D1PreparedStatement[]) => {
+        const results = await env.DB.batch(statements);
+        for (const { meta } of results) written += meta.rows_written;
+        return results;
+      },
+    } as D1Database;
+    const upload = async (buckets: Record<string, unknown>[], id: string | null = upload_id) => {
+      written = 0;
+      const res = await post("ingest", { upload_id: id, buckets }, token, { DB: measured });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ ok: true, inserted: buckets.length, skipped: 0 });
+      return written;
+    };
+    const rows = Array.from({ length: 200 }, (_, i) => ({
+      ...bucket(42 + i), hour_start: new Date(Date.parse(at) - i * 1_800_000).toISOString(),
+    }));
+    const state = () => env.DB.prepare(
+      "SELECT input_tokens,output_tokens,total_tokens,conversations,total_cost_usd,updated_at FROM tokentracker_hourly WHERE device_id=? ORDER BY hour_start DESC LIMIT 1",
+    ).bind(device_id).first();
+
+    // The incremental schema also records one affected owner per changed day.
+    const writes = await upload(rows);
+    const owners = await env.DB.prepare("SELECT count(*) n FROM report_changed_accounts WHERE user_id='replay-owner'").first<number>("n");
+    expect(owners).toBeLessThanOrEqual(new Set(rows.map((r) => r.hour_start.slice(0, 10))).size);
+    expect(writes - Number(owners)).toBeLessThanOrEqual(rows.length * 5 + 7);
+    const first = await state();
+    expect(await upload(rows)).toBe(1);
+    expect(await state()).toEqual(first);
+    expect(await env.DB.prepare("SELECT upload_batch_count FROM tokentracker_cloud_machines WHERE upload_id=?")
+      .bind(upload_id).first("upload_batch_count")).toBe(2);
+
+    // Preserve the existing total_tokens index entry for counter-only corrections.
+    const split = rows.map((row) => ({ ...row, input_tokens: row.total_tokens - 1, output_tokens: 1 }));
+    expect(await upload(split)).toBe(2 * rows.length + 1);
+    expect(await state()).toMatchObject({ total_tokens: 42, input_tokens: 41, output_tokens: 1 });
+    const mixed = [split[0], rows[1], { ...rows[2], input_tokens: 3, total_tokens: 3 }];
+    expect(await upload(mixed)).toBe(1 + 2 + 3);
+    expect(await upload(mixed)).toBe(1);
+
+    await upload([{ ...bucket(42, 2), input_tokens: 39, output_tokens: 3, total_cost_usd: 0.75 }]);
+    expect(await state()).toMatchObject({
+      total_tokens: 42, input_tokens: 39, output_tokens: 3, conversations: 2, total_cost_usd: "0.75",
+    });
+    await upload([bucket(0)]);
+    expect(await state()).toMatchObject({ total_tokens: 0, input_tokens: 0 });
+
+    // Another device can win an equal-total tie on updated_at.
+    await env.DB.prepare(`INSERT INTO tokentracker_hourly (user_id,device_id,source,model,hour_start,total_tokens,created_at,updated_at)
+      SELECT user_id,'peer',source,model,hour_start,total_tokens,created_at,updated_at
+      FROM tokentracker_hourly WHERE device_id=? ORDER BY hour_start DESC LIMIT 1`).bind(device_id).run();
+    expect(await upload([bucket(0)])).toBeGreaterThan(1);
+    await env.DB.prepare("DELETE FROM tokentracker_hourly WHERE user_id='replay-owner' AND device_id='peer'").run();
+
+    // An identical historical observation from before this window must still be reviewed.
+    await env.DB.prepare("UPDATE tokentracker_hourly SET updated_at=? WHERE device_id=?").bind(at, device_id).run();
+    expect(await upload([bucket(0)])).toBeGreaterThan(1);
+    expect((await state())?.updated_at).not.toBe(at);
+    // Some older clients send no upload ID. Do not infer idempotency from two NULLs.
+    await env.DB.prepare("UPDATE tokentracker_cloud_machines SET upload_id=NULL WHERE upload_id=?")
+      .bind(upload_id).run();
+    expect(await upload([bucket(0)], null)).toBeGreaterThan(1);
+  });
+
+  it("refreshes snapshot ranks without rewriting the owner lookup index", async () => {
+    await env.DB.prepare(`INSERT INTO tokentracker_leaderboard_snapshots
+      (period,from_day,to_day,user_id,rank,generated_at)
+      VALUES ('week','2026-11-16','2026-11-22','replay-owner',2,?)`).bind(at).run();
+    const refresh = await env.DB.prepare(`UPDATE tokentracker_leaderboard_snapshots
+      SET generated_at=?,rank=1 WHERE user_id='replay-owner'`).bind("2026-11-22T02:00:00Z").run();
+    expect(refresh.meta.changes).toBe(1);
+    expect(refresh.meta.rows_written).toBe(2);
+    const plan = await env.DB.prepare(`EXPLAIN QUERY PLAN SELECT 1
+      FROM tokentracker_leaderboard_snapshots WHERE user_id=? LIMIT 1`).bind("replay-owner").all();
+    expect(plan.results.some((row) => String(row.detail).includes("snapshot_owner"))).toBe(true);
+  });
+
   it("atomically handles concurrent admissions and newer/older account session replays", async () => {
     const owner = await start("concurrent");
     const responses = await Promise.all(
@@ -278,7 +447,8 @@ describe("Worker device flow and ingest", () => {
       total_tokens: 50,
       snapshot_verified_at: "2026-11-22T02:00:00Z",
     };
-    expect((await write(changed)).status).toBe(200);
+    // Within one payload, the last element can be older than the first.
+    expect((await post("ingest",{upload_id,account_session_states:[changed,snapshot]},token)).status).toBe(200);
     expect((await write(snapshot)).status).toBe(200);
     expect(
       (
@@ -309,6 +479,7 @@ describe("Worker device flow and ingest", () => {
     const upload = { upload_id: crypto.randomUUID(), buckets: [bucket(15)] };
     expect((await post("ingest", upload, a.token)).status).toBe(200);
     expect((await post("ingest", upload, b.token)).status).toBe(200);
+    await env.DB.prepare("INSERT INTO hourly_pack SELECT * FROM hourly_pack WHERE user_id='reset-owner'").run();
     const writeRank = () =>
       env.DB.prepare(
         `INSERT INTO tokentracker_leaderboard_snapshots(user_id,period,from_day,to_day,rank,generated_at)
@@ -319,6 +490,7 @@ describe("Worker device flow and ingest", () => {
     const reset = { action: "reset", device_id: a.device_id, operation_id };
     const owned = await (await post("device-usage-reset", reset, owner)).json();
     expect(owned).toMatchObject({ ok: true, status: "reset", removed_rows: 1 });
+    expect(await env.DB.prepare("SELECT 1 FROM hourly_series WHERE user_id='reset-owner'").first()).toBeNull();
     expect(
       await (await post("device-usage-reset", reset, owner)).json(),
     ).toEqual(owned);
@@ -456,8 +628,9 @@ describe("Worker device flow and ingest", () => {
       input_tokens:0,cached_input_tokens:0,cache_creation_input_tokens:0,output_tokens:0,reasoning_output_tokens:0}};
     for (const [device, total] of [[canonical.device_id,41],[legacy,60]] as const) {
       await env.DB.prepare("INSERT INTO tokentracker_hourly(user_id,device_id,hour_start,source,model,total_tokens,created_at,updated_at,total_cost_usd,cost_coverage) VALUES(?,?,?,'grok','grok-4.7',?,?,?,?,?)")
-        .bind(uid,device,at,total,at,at,device===legacy?"0.25":"0",device===legacy?JSON.stringify(datum):null).run();
+        .bind(uid,device,at.replace('Z','.000000Z'),total,at,at,device===legacy?"0.25":"0",device===legacy?JSON.stringify(datum):null).run();
     }
+    await env.DB.prepare("INSERT INTO hourly_pack SELECT * FROM hourly_pack WHERE user_id=?").bind(uid).run();
     const issued = await (
       await post(
         "device-token-issue",
@@ -471,7 +644,7 @@ describe("Worker device flow and ingest", () => {
     ).json();
     expect(issued).toMatchObject({ device_id: canonical.device_id });
     const usage = await env.DB.prepare(
-      "SELECT device_id,total_tokens,cost_coverage FROM tokentracker_hourly WHERE user_id=?",
+      "SELECT device_id,total_tokens,cost_coverage FROM hourly_usage WHERE user_id=?",
     )
       .bind(uid)
       .all();
@@ -539,6 +712,22 @@ describe("Worker device flow and ingest", () => {
         .first("n"),
     ).toBe(500);
   });
+  it("allows six-hour catchup only for a full historical window",async()=>{
+    const owner=await start("history-catchup");
+    const {token}=await (await post("device-token-issue",{machine_id:"history-window"},owner)).json<{token:string}>();
+    const upload_id=crypto.randomUUID();
+    const history=async(start:number)=>post("ingest",{upload_id,buckets:Array.from({length:500},(_,i)=>({
+      ...bucket(5),hour_start:"2025-01-01T02:00:00Z",model:"old-"+(start+i)
+    }))},token);
+    const first=await history(0);
+    expect(await first.json()).toMatchObject({sync_interval_seconds:86400});
+    const next=await history(500);
+    expect(next.status).toBe(200);
+    const {sync_interval_seconds}=await next.json<{sync_interval_seconds:number}>();
+    expect(sync_interval_seconds).toBeLessThanOrEqual(21600);
+    expect(await env.DB.prepare("SELECT history_window_rows FROM tokentracker_cloud_machines WHERE user_id='history-catchup'").first("history_window_rows")).toBe(1000);
+  });
+
   it("negotiates cost coverage before upload, validates it atomically and acknowledges writes only after commit",async()=>{
     const uid="costs-in-device-flow", owner=await start(uid);
     const pair=await (await post("device-flow-authorize",{machine_id:"cost-fixture"})).json<{user_code:string;device_code:string}>();

@@ -9,6 +9,7 @@ import { useLoginModal } from "../../contexts/LoginModalContext.jsx";
 import { STATUSPAGE_URL } from "../../lib/config";
 import { LV3_CSS_VARS } from "./v3/palette.js";
 import { REPO_URL } from "../../lib/config";
+import { wrappedGithubClick } from "../../lib/wrapped-events";
 import { LegalLinks } from "../components/LegalLinks.jsx";
 import { useCommunityStats } from "../../hooks/use-community-stats.js";
 import { HeroSection } from "./v3/HeroSection.jsx";
@@ -18,6 +19,7 @@ import { CapabilitiesSection } from "./v3/CapabilitiesSection.jsx";
 import { PrivacySection } from "./v3/PrivacySection.jsx";
 import { LeaderboardSection } from "./v3/LeaderboardSection.jsx";
 import { DownloadSection } from "./v3/DownloadSection.jsx";
+import { AnnualRibbon } from "./v3/AnnualRibbon.jsx";
 
 /**
  * Landing v3 — "token galaxy". A dark, deep-space purple marketing page:
@@ -58,7 +60,7 @@ export function MarketingLanding({
 
   return (
     <div
-      className="relative min-h-screen overflow-x-hidden bg-[color:var(--lv3-bg)] text-oai-white font-oai antialiased dark"
+      className="relative min-h-screen overflow-x-clip bg-[color:var(--lv3-bg)] text-oai-white font-oai antialiased dark"
       style={LV3_CSS_VARS}
     >
       <header
@@ -69,6 +71,7 @@ export function MarketingLanding({
             : "bg-transparent border-b border-transparent",
         )}
       >
+        <AnnualRibbon copy={copy} />
         <div className="mx-auto flex h-14 max-w-7xl items-center justify-between px-4 sm:px-6">
           <div className="flex items-center gap-3 sm:gap-5">
             <Link
@@ -171,14 +174,16 @@ export function MarketingLanding({
           tokenFallback={tokenFallback}
           devsFallback={devsFallback}
         />
-        <DownloadSection
-          copy={copy}
-          animate={animate}
-          installCommand={installCommand}
-          installCopied={installCopied}
-          onCopyInstallCommand={onCopyInstallCommand}
-          githubLabel={githubLabel}
-        />
+        <div id="desktop-download" className="scroll-mt-24">
+          <DownloadSection
+            copy={copy}
+            animate={animate}
+            installCommand={installCommand}
+            installCopied={installCopied}
+            onCopyInstallCommand={onCopyInstallCommand}
+            githubLabel={githubLabel}
+          />
+        </div>
       </main>
 
       <footer className="border-t border-oai-gray-900 bg-oai-gray-950 py-12">
@@ -198,6 +203,7 @@ export function MarketingLanding({
             </a>
             <a
               href={REPO_URL}
+              onClick={wrappedGithubClick}
               className="font-medium text-oai-gray-400 transition-colors hover:text-white"
               target="_blank"
               rel="noopener noreferrer"

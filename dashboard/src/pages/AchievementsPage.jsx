@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
+import { WrappedLink } from "../components/WrappedLink.jsx";
 import { useInsforgeAuth } from "../contexts/InsforgeAuthContext.jsx";
 import { useAchievements } from "../hooks/use-achievements.js";
+import { useWrappedSource, useWrappedReport } from "../hooks/use-wrapped-report";
 import { getUserBadges } from "../lib/api";
 import { copy } from "../lib/copy";
 import { isMockEnabled } from "../lib/mock-data";
 import { AchievementsSection } from "../ui/achievements/AchievementsSection.jsx";
+import { AnnualAwards } from "../ui/achievements/AnnualAwards.jsx";
 import { BADGE_CATALOG } from "../ui/achievements/badge-catalog.js";
 
 // Lazy: 3D coin + dialog ship only when a badge is clicked.
@@ -105,7 +108,12 @@ function GridSkeleton() {
 }
 
 export default function AchievementsPage() {
-  const local = useAchievements();
+  const source = useWrappedSource();
+  const local = useAchievements({ enabled: source.localHost || isMockEnabled() });
+  const annual = useWrappedReport(source, {
+    mode: "collection", enabled: source.scope === "account",
+  });
+  const collection = source.scope === "local" ? local : annual;
   const cloud = useOwnCloudBadges();
   const [selectedBadge, setSelectedBadge] = useState(null);
   const loading = local.status === "loading" || !cloud.settled;
@@ -126,7 +134,7 @@ export default function AchievementsPage() {
   return (
     <div className="flex flex-1 flex-col font-oai text-oai-black antialiased dark:text-oai-white">
       <main className="flex-1 pb-12 pt-8 sm:pb-16 sm:pt-10">
-        <div className="mx-auto max-w-4xl px-4 sm:px-6">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6">
           {/* items-baseline: the 12/12 figure sits on the SAME baseline as
               the page title — the two big text elements read as one line. */}
           <div className="mb-7 flex items-baseline justify-between gap-4">
@@ -166,6 +174,22 @@ export default function AchievementsPage() {
                 {copy("achievements.signin.action")}
               </Link>
             </div>
+          )}
+
+          {source.scope === "account" && annual.status === "error" ? (
+            <div className="mb-6 flex flex-wrap items-center justify-between gap-3 text-sm text-oai-gray-600 dark:text-oai-gray-300">
+              <p>{copy("wrapped.account_error")}</p>
+              <WrappedLink className="cursor-pointer underline" to="/wrapped?from=achievements">
+                {copy("wrapped.open")}
+              </WrappedLink>
+            </div>
+          ) : (
+            <AnnualAwards
+              key={source.owner}
+              scope={source.scope}
+              awards={collection.annualAwards}
+              catalog={collection.annualCatalog}
+            />
           )}
 
           {loading ? (

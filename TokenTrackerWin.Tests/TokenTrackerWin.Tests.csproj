@@ -19,6 +19,8 @@
 
   <ItemGroup>
     <Compile Include="../TokenTrackerWin/SilentStart.cs" Link="SilentStart.cs" />
+    <Compile Include="../TokenTrackerWin/NativeBooleanPreference.cs" Link="NativeBooleanPreference.cs" />
+    <Compile Include="../TokenTrackerWin/DashboardClosePolicy.cs" Link="DashboardClosePolicy.cs" />
     <Compile Include="../TokenTrackerWin/ChildProcessProxy.cs" Link="ChildProcessProxy.cs" />
     <Compile Include="../TokenTrackerWin/LocalSyncPublisher.cs" Link="LocalSyncPublisher.cs" />
     <Compile Include="../TokenTrackerWin/ResumableDownloader.cs" Link="ResumableDownloader.cs" />
@@ -28,6 +30,7 @@
     <Compile Include="../TokenTrackerWin/TiltWheelScrollForwarder.cs" Link="TiltWheelScrollForwarder.cs" />
     <Compile Include="../TokenTrackerWin/MaximizedWorkArea.cs" Link="MaximizedWorkArea.cs" />
     <Compile Include="../TokenTrackerWin/UsagePoller.cs" Link="UsagePoller.cs" />
+    <Compile Include="../TokenTrackerWin/LocalAuth.cs" Link="LocalAuth.cs" />
     <Compile Include="../TokenTrackerWin/TokenUnits.cs" Link="TokenUnits.cs" />
     <Compile Include="../TokenTrackerWin/AutoUpdatePolicy.cs" Link="AutoUpdatePolicy.cs" />
     <Compile Include="../TokenTrackerWin/UpdateIntegrity.cs" Link="UpdateIntegrity.cs" />
@@ -39,6 +42,7 @@
     <Compile Include="../TokenTrackerWin/WebViewActivity.cs" Link="WebViewActivity.cs" />
     <Compile Include="../TokenTrackerWin/OAuthLoginWindow.cs" Link="OAuthLoginWindow.cs" />
     <Compile Include="../TokenTrackerWin/ExternalUrlPolicy.cs" Link="ExternalUrlPolicy.cs" />
+    <Compile Include="../TokenTrackerWin/DashboardAppearancePolicy.cs" Link="DashboardAppearancePolicy.cs" />
   </ItemGroup>
 
 </Project>

@@ -18,6 +18,7 @@ import { cycleView, countdownText, remainingLabel } from "../../../lib/subscript
 import { CustomCreditHistory } from "./CustomCreditHistory.jsx";
 import { CursorConnectionControl } from "./CursorConnectionControl.jsx";
 import { saveProviderApiKey } from "../../../lib/api";
+import { isNativeWindowsApp } from "../../../lib/native-bridge.js";
 import { safeWriteClipboard } from "../../../lib/safe-browser";
 
 const LIMITS_PROVIDER_ICON_CLASS = "shrink-0 text-oai-black dark:text-oai-white";
@@ -26,12 +27,14 @@ const PROVIDER_KEY_ENV = {
   opencodeGo: "OPENCODE_GO_API_KEY",
   commandCode: "COMMAND_CODE_API_KEY",
   deepseek: "DEEPSEEK_API_KEY",
+  openkodo: "OPENKODO_API_KEY",
 };
 
 const PROVIDER_KEY_STORE_ID = {
   opencodeGo: "opencode-go",
   commandCode: "command-code",
   deepseek: "deepseek",
+  openkodo: "openkodo",
 };
 
 function cliSetupPlatform() {
@@ -54,6 +57,11 @@ function devinLoginSnippet() {
 /** Return the CLI sign-in command shown in Muse Code setup and reauth hints. */
 function museLoginSnippet() {
   return copy("limits.muse.setupHint.snippet_login");
+}
+
+/** Return the CLI sign-in command shown in OpenKodo setup and reauth hints. */
+function openkodoLoginSnippet() {
+  return copy("limits.openkodo.setupHint.snippet_login");
 }
 
 function formatReset(isoOrUnix) {
@@ -101,12 +109,12 @@ function formatPercentValue(value) {
 
 function formatCreditAmount(
   value,
-  { useGrouping = true, maximumFractionDigits } = {},
+  { useGrouping = true, maximumFractionDigits, minimumFractionDigits = 0 } = {},
 ) {
   const n = Number(value);
   if (!Number.isFinite(n)) return null;
   return new Intl.NumberFormat(undefined, {
-    minimumFractionDigits: 0,
+    minimumFractionDigits,
     maximumFractionDigits:
       maximumFractionDigits ?? (n >= 100 ? 0 : 2),
     useGrouping,
@@ -116,14 +124,24 @@ function formatCreditAmount(
 function buildQuotaDetail(window, maximumFractionDigits) {
   if (!window || typeof window !== "object") return null;
   if (!(Number(window.limit_credits) > 0)) return null;
-  const formatOptions = { useGrouping: window.unit !== "calls", maximumFractionDigits };
+  // Dollar-denominated credit windows (OpenKodo reports real spend against a
+  // cap) need cents and a currency marker; the integer credit wording would
+  // round $1.25 to "$1" and misstate what is left.
+  const usd = window.unit === "usd";
+  const formatOptions = {
+    useGrouping: window.unit !== "calls",
+    maximumFractionDigits: usd ? 2 : maximumFractionDigits,
+    minimumFractionDigits: usd ? 2 : 0,
+  };
   const used = formatCreditAmount(window.used_credits, formatOptions);
   const limit = formatCreditAmount(window.limit_credits, formatOptions);
   const remaining = formatCreditAmount(window.remaining_credits, formatOptions);
   if (!used || !limit || !remaining) return null;
   const key = window.unit === "calls"
     ? "limits.qoder_calls.detail"
-    : "limits.codex_credits.detail";
+    : usd
+      ? "limits.credits_usd.detail"
+      : "limits.codex_credits.detail";
   return copy(key, { used, limit, remaining });
 }
 
@@ -251,7 +269,7 @@ function LimitBar({ label, pct, reset, mode = LIMIT_DISPLAY_MODES.USED, pacePerc
         {labelPct}%
       </span>
       {reset && (
-        <span className="text-xs tabular-nums text-oai-gray-400 dark:text-oai-gray-500 w-8 text-right shrink-0">{reset}</span>
+        <span className="text-xs tabular-nums text-oai-gray-500 dark:text-oai-gray-400 w-8 text-right shrink-0">{reset}</span>
       )}
     </div>
   );
@@ -330,7 +348,7 @@ function LimitDetail({ rows, mode, now = Date.now() }) {
           <div key={spec.key} className="text-[11px] leading-snug text-oai-gray-600 dark:text-oai-gray-300">
             {explainLineFor(spec, pace, rowMode)}
             {exact ? (
-              <span className="text-oai-gray-400 dark:text-oai-gray-500">
+              <span className="text-oai-gray-500 dark:text-oai-gray-400">
                 {" · "}
                 {copy(spec.timeKind === "expiry" ? "limits.hover.expires_at" : "limits.hover.resets_at", { time: exact })}
               </span>
@@ -342,7 +360,7 @@ function LimitDetail({ rows, mode, now = Date.now() }) {
         );
       })}
       {hasPaceMarker ? (
-        <div className="mt-1 pt-1.5 border-t border-oai-gray-200/70 dark:border-oai-gray-700/50 text-[10.5px] leading-snug text-oai-gray-400 dark:text-oai-gray-500">
+        <div className="mt-1 pt-1.5 border-t border-oai-gray-200/70 dark:border-oai-gray-700/50 text-[10.5px] leading-snug text-oai-gray-500 dark:text-oai-gray-400">
           {copy(remaining ? "limits.explain.body_remaining" : "limits.explain.body")}
         </div>
       ) : null}
@@ -394,7 +412,7 @@ const REAUTH_CLI_COMMANDS = {
 
 function StatusBadge({ label, age = null, tone = "live", tooltip = null }) {
   const colors = STATUS_BADGE_TONES[tone] || STATUS_BADGE_TONES.live;
-  const shouldPulse = tone === "live";
+  const shouldPulse = tone === "live" && !isNativeWindowsApp();
   return (
     <div className="relative inline-flex items-center group cursor-help ml-1" onClick={(e) => e.stopPropagation()}>
       <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-semibold uppercase tracking-wider border leading-normal ${colors.surface}`}>
@@ -536,7 +554,7 @@ function SubscriptionBar({ subscription, now, mode = LIMIT_DISPLAY_MODES.USED })
       </span>
       <span
         className={`text-xs tabular-nums shrink-0 whitespace-nowrap w-8 text-right ${
-          expired ? "text-oai-error" : "text-oai-gray-400 dark:text-oai-gray-500"
+          expired ? "text-oai-error" : "text-oai-gray-500 dark:text-oai-gray-400"
         }`}
       >
         {remainingLabel(endMs, now)}
@@ -627,7 +645,7 @@ function LimitWindowSection({ rows, mode, extra = null, expanded = false }) {
                 {rowMode === LIMIT_DISPLAY_MODES.REMAINING ? (
                   <div
                     data-limit-share-note=""
-                    className="-mt-0.5 text-[11px] leading-snug text-oai-gray-400 dark:text-oai-gray-500"
+                    className="-mt-0.5 text-[11px] leading-snug text-oai-gray-500 dark:text-oai-gray-400"
                     style={{ paddingLeft: "calc(var(--tt-limits-label-w, 0px) + 0.5rem)" }}
                   >
                     {copy("limits.grok.shares_are_used")}
@@ -670,7 +688,7 @@ function ResetBankRow({ row }) {
           style={{ width: `${widthPct}%`, minWidth: widthPct > 0 ? "3px" : 0 }}
         />
       </div>
-      <span className="text-[10px] tabular-nums text-oai-gray-400 dark:text-oai-gray-500 w-[4.25rem] text-right shrink-0 whitespace-nowrap">
+      <span className="text-[10px] tabular-nums text-oai-gray-500 dark:text-oai-gray-400 w-[4.25rem] text-right shrink-0 whitespace-nowrap">
         {row.expiresAt}
       </span>
     </div>
@@ -684,7 +702,7 @@ function ResetBankSection({ model }) {
 
   return (
     <div className="mt-1 flex flex-col gap-1" data-reset-bank-section={model.kind}>
-      <div className="text-[10.5px] font-medium uppercase tracking-wide text-oai-gray-400 dark:text-oai-gray-500">
+      <div className="text-[10.5px] font-medium uppercase tracking-wide text-oai-gray-500 dark:text-oai-gray-400">
         {copy("limits.codex_reset_bank.title")}
       </div>
       {passiveText ? (
@@ -812,7 +830,7 @@ function ZcodeResetBankSection({ data }) {
               </div>
               {group.cards.length ? (
                 <span
-                  className="ml-auto shrink-0 whitespace-nowrap text-right text-[10px] tabular-nums text-oai-gray-400 dark:text-oai-gray-500"
+                  className="ml-auto shrink-0 whitespace-nowrap text-right text-[10px] tabular-nums text-oai-gray-500 dark:text-oai-gray-400"
                   title={group.batchTitle}
                 >
                   {copy("limits.zcode.reset_bank.earliest", { time: formatExactReset(Date.parse(group.cards[0].expires_at)) })}
@@ -854,7 +872,7 @@ function DeepseekBalanceSection({ data }) {
               {total}
             </span>
             {granted ? (
-              <span className="text-[10.5px] tabular-nums text-oai-gray-400 dark:text-oai-gray-500">
+              <span className="text-[10.5px] tabular-nums text-oai-gray-500 dark:text-oai-gray-400">
                 {copy("limits.deepseek.granted_detail", { amount: granted })}
               </span>
             ) : null}
@@ -949,7 +967,7 @@ function ZcodeStartPlanSection({ data, mode, now }) {
               <LimitWindowSection rows={rows} mode={mode} />
               <LimitDetail rows={rows} mode={mode} now={now} />
               {(data.buckets || []).filter((bucket) => Number.isFinite(bucket.remaining_units) && Number.isFinite(bucket.total_units)).map((bucket, index) => (
-                <div key={bucket.entitlement_id || index} className="text-[10px] text-oai-gray-400 dark:text-oai-gray-500">
+                <div key={bucket.entitlement_id || index} className="text-[10px] text-oai-gray-500 dark:text-oai-gray-400">
                   {copy("limits.zcode.grant_amount", {
                     remaining: bucket.remaining_units.toLocaleString(getCopyLocale()),
                     total: bucket.total_units.toLocaleString(getCopyLocale()),
@@ -1028,7 +1046,7 @@ export function LimitProfileWindows({ provider, data, mode }) {
           const quota = spec.showCreditDetail && buildQuotaDetail(spec.window, spec.creditPrecision);
           if (!reset && !quota) return null;
           return <span key={spec.key}>{[spec.label || copy(spec.labelKey), quota,
-            reset && copy("limits.hover.resets_at", { time: reset })].filter(Boolean).join(" · ")}</span>;
+            reset && copy(spec.timeKind === "expiry" ? "limits.hover.expires_at" : "limits.hover.resets_at", { time: reset })].filter(Boolean).join(" · ")}</span>;
         })}
       </div>
     </div>
@@ -1060,7 +1078,7 @@ function renderConfiguredProvider(id, data, title, mode, expanded, onToggle, bad
       toggleOnHeader={id === "zcode"}
     >
       <LimitWindowSection mode={mode} rows={rows} extra={extra} expanded={expanded} />
-      {id === "opencodeGo" || id === "commandCode" || id === "deepseek" ? (
+      {id === "opencodeGo" || id === "commandCode" || id === "deepseek" || id === "openkodo" ? (
         <EnvCredentialNotice providerId={id} data={data} onSaved={onKeySaved} />
       ) : null}
       {subscription ? <SubscriptionBar subscription={subscription} now={now} mode={mode} /> : null}
@@ -1112,6 +1130,34 @@ function renderUnlinkedProvider(id, statusNodes, expanded, onToggle, subscriptio
 }
 
 /** Render a single provider group across unlinked, error, reauth, stale, and healthy quota states. */
+// Nothing to read and nothing the user has entered. Cursor stays out: an
+// unreadable local login needs its Connect button in view.
+function isUnconnected(id, data, subscription) {
+  if (subscription || id === "cursor" || data?.limits_status === "not_applicable") return false;
+  return !data?.configured && !["disabled", "unavailable"].includes(data?.limits_status);
+}
+
+// One card for every tool without a connection, instead of one card each.
+function UnconnectedGroup({ ids, open, onToggle, children }) {
+  return (
+    <>
+      <button type="button" aria-expanded={open} onClick={onToggle}
+        className="flex w-full items-center gap-3 rounded-xl border border-oai-gray-200 bg-white px-4 py-3 text-left transition-colors hover:border-oai-gray-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500 dark:border-oai-gray-800 dark:bg-oai-gray-900 dark:hover:border-oai-gray-700 sm:px-5">
+        <span className="shrink-0 text-sm font-medium text-oai-black dark:text-oai-white">
+          {copy("limits.group.not_connected", { count: ids.length })}
+        </span>
+        <span aria-hidden className="flex h-5 min-w-0 flex-1 flex-wrap justify-end gap-2 overflow-hidden opacity-60">
+          {open ? null : ids.map((id) => (
+            <ProviderIcon key={id} provider={limitProviderIconKey(id)} size={18} className={LIMITS_PROVIDER_ICON_CLASS} />
+          ))}
+        </span>
+        <ChevronDown size={16} aria-hidden className={`shrink-0 text-oai-gray-400 transition-transform ${open ? "rotate-180" : ""}`} />
+      </button>
+      {open ? children : null}
+    </>
+  );
+}
+
 function renderProviderGroup(id, data, mode, expanded, onToggle, subscription = null, now = Date.now(), onKeySaved = null) {
   if (!PROVIDER_LIMIT_SPECS[id]) return null;
   const connectionActions = id === "cursor"
@@ -1159,6 +1205,7 @@ function renderProviderGroup(id, data, mode, expanded, onToggle, subscription = 
         {id === "devin" ? <SetupHint title={copy("limits.devin.setupHint.title")}><DevinSetupHint /></SetupHint> : null}
         {id === "deepseek" ? <SetupHint title={copy("limits.deepseek.setupHint.title")}><DeepseekSetupHint onSaved={onKeySaved} /></SetupHint> : null}
         {id === "muse" ? <SetupHint title={copy("limits.muse.setupHint.title")}><MuseSetupHint /></SetupHint> : null}
+        {id === "openkodo" ? <SetupHint title={copy("limits.openkodo.setupHint.title")}><OpenkodoSetupHint onSaved={onKeySaved} /></SetupHint> : null}
       </>,
       expanded,
       onToggle,
@@ -1197,6 +1244,8 @@ function renderProviderGroup(id, data, mode, expanded, onToggle, subscription = 
         {id === "agentPlan" ? <SetupHint title={copy("limits.agentPlan.setupHint.title")}><ArkAgentPlanSetupHint /></SetupHint> : null}
         {id === "devin" ? <SetupHint title={copy("limits.devin.setupHint.title")}><DevinSetupHint /></SetupHint> : null}
         {id === "muse" ? <SetupHint title={copy("limits.muse.setupHint.title")}><MuseSetupHint /></SetupHint> : null}
+        {id === "openkodo" ? <SetupHint title={copy("limits.openkodo.setupHint.title")}><OpenkodoSetupHint onSaved={onKeySaved} /></SetupHint> : null}
+        {id === "openkodo" ? <EnvCredentialNotice providerId={id} data={data} onSaved={onKeySaved} /> : null}
       </>,
       expanded,
       onToggle,
@@ -1219,7 +1268,9 @@ function renderProviderGroup(id, data, mode, expanded, onToggle, subscription = 
           ? devinLoginSnippet()
           : id === "muse"
             ? museLoginSnippet()
-            : REAUTH_CLI_COMMANDS[id];
+            : id === "openkodo"
+              ? openkodoLoginSnippet()
+              : REAUTH_CLI_COMMANDS[id];
     badge = (
       <StatusBadge
         label={copy("limits.reauth.badge")}
@@ -1402,7 +1453,7 @@ function ProviderKeyInput({ provider, onSaved }) {
               : copy("limits.apiKey.save")}
         </Control>
       </div>
-      <div className="text-[10px] text-oai-gray-400 dark:text-oai-gray-500">
+      <div className="text-[10px] text-oai-gray-500 dark:text-oai-gray-400">
         {error ? copy("limits.apiKey.save_failed") : copy("limits.apiKey.local_note")}
       </div>
     </form>
@@ -1588,6 +1639,35 @@ function DeepseekSetupHint({ onSaved }) {
   );
 }
 
+// OpenKodo spends real dollars against server-held caps (rolling 5-hour and
+// 7-day allowances plus the monthly plan pool), exposed by
+// GET /api/plugin/usage on an OpenKodo origin. Credentials resolve in the
+// backend from OPENKODO_API_KEY, the key saved here, or the `ok auth login`
+// session the CLI already stored — the dashboard never holds the secret.
+function OpenkodoSetupHint({ onSaved }) {
+  const loginSnippet = openkodoLoginSnippet();
+
+  return (
+    <div className="mt-3 text-[11px] text-oai-gray-600 dark:text-oai-gray-300">
+      <div className="mt-0.5 leading-snug text-oai-gray-500 dark:text-oai-gray-400">
+        {copy("limits.openkodo.setupHint.subtitle")}
+      </div>
+      <ol className="mt-2.5 space-y-2.5">
+        <HintStep n="1">
+          <div>{copy("limits.openkodo.setupHint.step1")}</div>
+          <pre className="mt-1.5 overflow-x-auto rounded-md bg-oai-gray-100 dark:bg-oai-gray-900/60 px-2 py-1.5 font-mono text-[10.5px] leading-relaxed whitespace-pre">
+            {loginSnippet}
+          </pre>
+        </HintStep>
+        <HintStep n="2">
+          <div>{copy("limits.openkodo.setupHint.step2")}</div>
+          <ProviderKeyInput provider="openkodo" onSaved={onSaved} />
+        </HintStep>
+      </ol>
+    </div>
+  );
+}
+
 // Devin quota is read through the Devin CLI's saved sign-in on this machine
 // — the backend reuses the session token the CLI wrote to its credentials
 // file, so all the row needs is the CLI installed and signed in once.
@@ -1607,7 +1687,7 @@ function DevinSetupHint() {
           <pre className="mt-1.5 overflow-x-auto rounded-md bg-oai-gray-100 dark:bg-oai-gray-900/60 px-2 py-1.5 font-mono text-[10.5px] leading-relaxed whitespace-pre">
             {loginSnippet}
           </pre>
-          <div className="mt-1 text-[10px] text-oai-gray-400 dark:text-oai-gray-500">
+          <div className="mt-1 text-[10px] text-oai-gray-500 dark:text-oai-gray-400">
             {copy("limits.devin.setupHint.note")}
           </div>
         </HintStep>
@@ -1632,7 +1712,7 @@ function MuseSetupHint() {
           <pre className="mt-1.5 overflow-x-auto rounded-md bg-oai-gray-100 dark:bg-oai-gray-900/60 px-2 py-1.5 font-mono text-[10.5px] leading-relaxed whitespace-pre">
             {loginSnippet}
           </pre>
-          <div className="mt-1 text-[10px] text-oai-gray-400 dark:text-oai-gray-500">
+          <div className="mt-1 text-[10px] text-oai-gray-500 dark:text-oai-gray-400">
             {copy("limits.muse.setupHint.note")}
           </div>
         </HintStep>
@@ -1678,7 +1758,7 @@ function ArkCodingPlanSetupHint() {
         </HintStep>
         <HintStep n="3">
           <CopyableSetupCommand label={copy("limits.codingPlan.setupHint.step3")} command={snippet} />
-          <div className="mt-1 text-[10px] text-oai-gray-400 dark:text-oai-gray-500">{copy("limits.codingPlan.setupHint.note_app")}</div>
+          <div className="mt-1 text-[10px] text-oai-gray-500 dark:text-oai-gray-400">{copy("limits.codingPlan.setupHint.note_app")}</div>
         </HintStep>
       </ol>
     </div>
@@ -1719,7 +1799,7 @@ function ArkAgentPlanSetupHint() {
         </HintStep>
         <HintStep n="3">
           <CopyableSetupCommand label={copy("limits.agentPlan.setupHint.step3")} command={snippet} />
-          <div className="mt-1 text-[10px] text-oai-gray-400 dark:text-oai-gray-500">{copy("limits.agentPlan.setupHint.note_app")}</div>
+          <div className="mt-1 text-[10px] text-oai-gray-500 dark:text-oai-gray-400">{copy("limits.agentPlan.setupHint.note_app")}</div>
         </HintStep>
       </ol>
     </div>
@@ -1761,11 +1841,12 @@ function useWidestLabelWidth(containerRef) {
   return labelWidth;
 }
 
-export function UsageLimitsPanel({ claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, opencodeGo, commandCode, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, workbuddyAi, deepseek, muse, doubao, customCredits, order, visibility, displayMode, subscriptions = [], showSubscriptions = true, onProviderKeySaved = null }) {
-  const dataById = { claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, opencodeGo, commandCode, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, workbuddyAi, deepseek, muse, doubao, customCredits };
+export function UsageLimitsPanel({ claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, opencodeGo, commandCode, openkodo, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, workbuddyAi, deepseek, muse, doubao, customCredits, order, visibility, displayMode, subscriptions = [], showSubscriptions = true, onProviderKeySaved = null }) {
+  const dataById = { claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, opencodeGo, commandCode, openkodo, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, workbuddyAi, deepseek, muse, doubao, customCredits };
   const containerRef = useRef(null);
   const labelWidth = useWidestLabelWidth(containerRef);
   const [expandedId, setExpandedId] = useState(null);
+  const [unconnectedOpen, setUnconnectedOpen] = useState(null);
   const [now, setNow] = useState(() => Date.now());
   const effectiveOrder = [...new Set(Array.isArray(order) && order.length > 0 ? order : DEFAULT_ORDER)];
   const effectiveMode = displayMode === LIMIT_DISPLAY_MODES.REMAINING
@@ -1809,21 +1890,36 @@ export function UsageLimitsPanel({ claude, codex, cursor, gemini, kimi, kiro, gr
 
   // Hiding a tool hides its limits row, but not a subscription the user
   // entered by hand — that data keeps its row regardless of visibility prefs.
-  const groups = effectiveOrder
+  const entries = effectiveOrder
     .filter((id) => !visibility || visibility[id] !== false || subscriptionByProvider.has(id))
     .map((id) => {
-      return renderProviderGroup(
+      const subscription = subscriptionByProvider.get(id) || null;
+      const node = renderProviderGroup(
         id,
         dataById[id],
         effectiveMode,
         expandedId === id,
         () => setExpandedId((prev) => (prev === id ? null : id)),
-        subscriptionByProvider.get(id) || null,
+        subscription,
         now,
         onProviderKeySaved,
       );
+      return node && { id, node, unconnected: isUnconnected(id, dataById[id], subscription) };
     })
     .filter(Boolean);
+  const unconnected = entries.filter((entry) => entry.unconnected);
+  const grouped = unconnected.length > 1;
+  const listed = grouped ? entries.filter((entry) => !entry.unconnected) : entries;
+  // With nothing connected yet, the setup hints are the page.
+  const showUnconnected = unconnectedOpen ?? listed.length === 0;
+  const groups = listed.map((entry) => entry.node);
+  if (grouped) {
+    groups.push(
+      <UnconnectedGroup key="unconnected" ids={unconnected.map((entry) => entry.id)} open={showUnconnected} onToggle={() => setUnconnectedOpen(!showUnconnected)}>
+        {unconnected.map((entry) => entry.node)}
+      </UnconnectedGroup>,
+    );
+  }
 
   return (
     <FadeIn delay={0.15}>

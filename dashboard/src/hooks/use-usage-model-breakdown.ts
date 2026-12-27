@@ -4,7 +4,11 @@ import { isMockEnabled } from "../lib/mock-data";
 import { getTimeZoneCacheKey } from "../lib/timezone";
 import { fetchCloudUsageModelBreakdown, getUsageModelBreakdown } from "../lib/api";
 import { isLocalDashboardHost } from "../lib/host-mode";
+import { touchLocalStorageCacheKey } from "../lib/local-storage-lru";
 import { useLatestRequestGuard } from "./use-latest-request-guard";
+
+const MODEL_BREAKDOWN_CACHE_INDEX_KEY = "tokentracker.modelBreakdown-cache-index";
+const MODEL_BREAKDOWN_CACHE_MAX_ENTRIES = 16;
 
 export function useUsageModelBreakdown({
   baseUrl,
@@ -46,6 +50,11 @@ export function useUsageModelBreakdown({
       if (!raw) return null;
       const parsed = JSON.parse(raw);
       if (!parsed || !parsed.breakdown) return null;
+      touchLocalStorageCacheKey(
+        MODEL_BREAKDOWN_CACHE_INDEX_KEY,
+        storageKey,
+        MODEL_BREAKDOWN_CACHE_MAX_ENTRIES,
+      );
       return parsed;
     } catch (_e) {
       return null;
@@ -57,6 +66,11 @@ export function useUsageModelBreakdown({
       if (!storageKey || typeof window === "undefined") return;
       try {
         window.localStorage.setItem(storageKey, JSON.stringify(payload));
+        touchLocalStorageCacheKey(
+          MODEL_BREAKDOWN_CACHE_INDEX_KEY,
+          storageKey,
+          MODEL_BREAKDOWN_CACHE_MAX_ENTRIES,
+        );
       } catch (_e) {
         // ignore write errors
       }
@@ -145,7 +159,10 @@ export function useUsageModelBreakdown({
       }
     } catch (e) {
       if (!isCurrent()) return;
-      if (cacheAllowed) {
+      const err = e as any;
+      const status = Number(err?.status ?? err?.statusCode);
+      const accessDenied = status === 401 || status === 402 || status === 403;
+      if (cacheAllowed && !accessDenied) {
         const cached = readCache();
         if (cached?.breakdown) {
           setBreakdown(cached.breakdown);
@@ -154,13 +171,12 @@ export function useUsageModelBreakdown({
         } else {
           setBreakdown(null);
           setSource("edge");
-          const err = e as any;
           setError(err?.message || String(err));
         }
       } else {
+        if (accessDenied) clearCache();
         setBreakdown(null);
         setSource("edge");
-        const err = e as any;
         setError(err?.message || String(err));
       }
     } finally {

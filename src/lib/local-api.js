@@ -18,7 +18,7 @@ const {
   normalizeUsageScope,
 } = require("./source-metadata");
 const { filterRowsByProfile } = require("./profile-source");
-const { accountSlugFor, fetchAccountUsage, mintAccessToken, invalidateCloudAccountPayloadCache, getCloudAccountSessionGeneration } = require("./cloud-account");
+const { accountSlugFor, fetchAccountUsage, mintAccessToken, invalidateCloudAccountPayloadCache, getCloudAccountSessionGeneration, describeFetchError } = require("./cloud-account");
 const { resetCloudDeviceUsage, readCloudUsageReset } = require("./cloud-usage-reset");
 const { createPendingUploadReader, mergeAccountPayload, readUploadStateSync } = require("./account-pending-overlay");
 const { getOrCreateMachineId, computeStableMachineId } = require("./machine-id");
@@ -267,6 +267,8 @@ const SPEED_TIER_SUBSET_TOKEN_FIELDS = [
   "reasoning_output_tokens",
 ];
 const MAX_TIME_ZONE_CACHE_ENTRIES = 16;
+// Half-hour buckets: 65536 keys cover 3.7 years, so one full scan stays warm.
+const MAX_ZONED_TIMESTAMP_CACHE_ENTRIES = 65536;
 const AGGREGATION_BATCH_ROWS = 256;
 
 // The native dashboard fans one refresh out across several local endpoints.
@@ -276,6 +278,11 @@ const AGGREGATION_BATCH_ROWS = 256;
 // in-place rewrite, or atomic replacement.
 const dailyAggregationCache = new WeakMap();
 const zonedPartsFormatters = new Map();
+const zonedTimestampCache = new Map();
+
+function compareCodeUnits(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
 
 function boundedCacheSet(cache, key, value, maxEntries) {
   if (cache.has(key)) cache.delete(key);
@@ -393,8 +400,7 @@ function rowDayKey(row, timeZoneContext) {
     timeZoneContext &&
     (timeZoneContext.timeZone || Number.isFinite(timeZoneContext.offsetMinutes))
   ) {
-    const parts = getZonedParts(new Date(hs), timeZoneContext);
-    const key = formatPartsDayKey(parts);
+    const key = getZonedDayKey(hs, timeZoneContext);
     if (key) return key;
   }
   return hs.slice(0, 10);
@@ -472,7 +478,7 @@ async function buildDailyAggregates(normalizedRows, timeZoneContext) {
     const model = row.model || "unknown";
     a.models[model] = (a.models[model] || 0) + (row.total_tokens || 0);
   }
-  const daily = Array.from(byDay.values()).sort((a, b) => a.day.localeCompare(b.day));
+  const daily = Array.from(byDay.values()).sort((a, b) => compareCodeUnits(a.day, b.day));
   return daily;
 }
 
@@ -601,7 +607,7 @@ function computeLocalAchievements(queueRows, projectRows, { timeZoneContext } = 
     rows
       .filter((row) => row && row.hour_start)
       .slice()
-      .sort((a, b) => String(a.hour_start).localeCompare(String(b.hour_start)));
+      .sort((a, b) => compareCodeUnits(String(a.hour_start), String(b.hour_start)));
 
   const trackers = {
     project_hopper: { value: 0, achieved: {}, meta: {} },
@@ -644,7 +650,7 @@ function computeLocalAchievements(queueRows, projectRows, { timeZoneContext } = 
   for (const row of sortByHour(queueRows || [])) {
     if (Number(row.total_tokens || 0) <= 0) continue;
     if (nightHours.has(row.hour_start)) continue;
-    const parts = getZonedParts(new Date(row.hour_start), timeZoneContext || {});
+    const parts = getZonedParts(row.hour_start, timeZoneContext || {});
     if (!parts || parts.hour >= 6) continue;
     nightHours.add(row.hour_start);
     bump("night_owl", nightHours.size, row.hour_start);
@@ -683,10 +689,25 @@ function getTimeZoneContext(url) {
   };
 }
 
-function getZonedParts(date, { timeZone, offsetMinutes } = {}) {
+function resolveZonedEntry(date, { timeZone, offsetMinutes } = {}) {
+  const isStringKey = typeof date === "string" && date.length > 0;
+  const hasExplicitZone = Boolean(timeZone) || Number.isFinite(offsetMinutes);
+  const zoneKey = isStringKey && hasExplicitZone
+    ? `${timeZone || ""}|${Number.isFinite(offsetMinutes) ? Math.trunc(offsetMinutes) : ""}`
+    : null;
+  let zoneEntries = zoneKey ? zonedTimestampCache.get(zoneKey) : null;
+  if (zoneEntries && zoneEntries.has(date)) {
+    const hit = zoneEntries.get(date);
+    zoneEntries.delete(date);
+    zoneEntries.set(date, hit);
+    return hit;
+  }
+
   const dt = date instanceof Date ? date : new Date(date);
   if (!Number.isFinite(dt.getTime())) return null;
 
+  let resolvedParts = null;
+  let cacheable = false;
   if (timeZone && typeof Intl !== "undefined" && Intl.DateTimeFormat) {
     try {
       let formatter;
@@ -716,28 +737,44 @@ function getZonedParts(date, { timeZone, offsetMinutes } = {}) {
           MAX_TIME_ZONE_CACHE_ENTRIES,
         );
       }
-      const parts = formatter?.formatToParts(dt) || [];
-      const values = parts.reduce((acc, part) => {
-        if (part.type && part.value) acc[part.type] = part.value;
-        return acc;
-      }, {});
-      const year = Number(values.year);
-      const month = Number(values.month);
-      const day = Number(values.day);
-      const hour = Number(values.hour);
-      const minute = Number(values.minute);
-      const second = Number(values.second);
-      if ([year, month, day, hour, minute, second].every(Number.isFinite)) {
-        return { year, month, day, hour, minute, second };
+      if (formatter) {
+        const parts = formatter.formatToParts(dt);
+        let year = NaN;
+        let month = NaN;
+        let day = NaN;
+        let hour = NaN;
+        let minute = NaN;
+        let second = NaN;
+        for (let i = 0; i < parts.length; i += 1) {
+          const part = parts[i];
+          if (!part || !part.value) continue;
+          if (part.type === "year") year = Number(part.value);
+          else if (part.type === "month") month = Number(part.value);
+          else if (part.type === "day") day = Number(part.value);
+          else if (part.type === "hour") hour = Number(part.value);
+          else if (part.type === "minute") minute = Number(part.value);
+          else if (part.type === "second") second = Number(part.value);
+        }
+        if (
+          Number.isFinite(year) &&
+          Number.isFinite(month) &&
+          Number.isFinite(day) &&
+          Number.isFinite(hour) &&
+          Number.isFinite(minute) &&
+          Number.isFinite(second)
+        ) {
+          resolvedParts = { year, month, day, hour, minute, second };
+          cacheable = true;
+        }
       }
     } catch (_e) {
       // fall through
     }
   }
 
-  if (Number.isFinite(offsetMinutes)) {
+  if (!resolvedParts && Number.isFinite(offsetMinutes)) {
     const shifted = new Date(dt.getTime() + offsetMinutes * 60 * 1000);
-    return {
+    resolvedParts = {
       year: shifted.getUTCFullYear(),
       month: shifted.getUTCMonth() + 1,
       day: shifted.getUTCDate(),
@@ -745,16 +782,42 @@ function getZonedParts(date, { timeZone, offsetMinutes } = {}) {
       minute: shifted.getUTCMinutes(),
       second: shifted.getUTCSeconds(),
     };
+    cacheable = true;
   }
 
-  return {
-    year: dt.getFullYear(),
-    month: dt.getMonth() + 1,
-    day: dt.getDate(),
-    hour: dt.getHours(),
-    minute: dt.getMinutes(),
-    second: dt.getSeconds(),
+  if (!resolvedParts) {
+    resolvedParts = {
+      year: dt.getFullYear(),
+      month: dt.getMonth() + 1,
+      day: dt.getDate(),
+      hour: dt.getHours(),
+      minute: dt.getMinutes(),
+      second: dt.getSeconds(),
+    };
+  }
+
+  const entry = {
+    parts: resolvedParts,
+    dayKey: `${resolvedParts.year}-${String(resolvedParts.month).padStart(2, "0")}-${String(resolvedParts.day).padStart(2, "0")}`,
   };
+  if (zoneKey && cacheable) {
+    if (!zoneEntries) {
+      zoneEntries = new Map();
+      boundedCacheSet(zonedTimestampCache, zoneKey, zoneEntries, MAX_TIME_ZONE_CACHE_ENTRIES);
+    }
+    boundedCacheSet(zoneEntries, date, entry, MAX_ZONED_TIMESTAMP_CACHE_ENTRIES);
+  }
+  return entry;
+}
+
+function getZonedParts(date, timeZoneContext = {}) {
+  const entry = resolveZonedEntry(date, timeZoneContext);
+  return entry ? { ...entry.parts } : null;
+}
+
+function getZonedDayKey(date, timeZoneContext = {}) {
+  const entry = resolveZonedEntry(date, timeZoneContext);
+  return entry ? entry.dayKey : "";
 }
 
 function formatPartsDayKey(parts) {
@@ -778,9 +841,9 @@ function localTimeFilter(url) {
   if (rest.length || !valid(start, false) || !valid(end, true) || start >= end) return false;
   const zone = getTimeZoneContext(url);
   return row => {
-    const parts = getZonedParts(row.hour_start, zone);
-    if (!parts) return false;
-    const time = formatPartsDayKey(parts) + "T" + String(parts.hour).padStart(2, "0") + ":" + String(parts.minute).padStart(2, "0");
+    const entry = resolveZonedEntry(row.hour_start, zone);
+    if (!entry) return false;
+    const time = entry.dayKey + "T" + String(entry.parts.hour).padStart(2, "0") + ":" + String(entry.parts.minute).padStart(2, "0");
     return time >= start && time < end;
   };
 }
@@ -791,10 +854,9 @@ async function aggregateHourlyByDay(rows, dayKey, timeZoneContext) {
   for (const row of rows) {
     if (++processed % AGGREGATION_BATCH_ROWS === 0) await yieldToRequests();
     if (!row.hour_start) continue;
-    const parts = getZonedParts(new Date(row.hour_start), timeZoneContext);
-    if (!parts) continue;
-    if (formatPartsDayKey(parts) !== dayKey) continue;
-    const hourKey = `${dayKey}T${String(parts.hour).padStart(2, "0")}:00:00`;
+    const entry = resolveZonedEntry(row.hour_start, timeZoneContext || {});
+    if (!entry || entry.dayKey !== dayKey) continue;
+    const hourKey = `${dayKey}T${String(entry.parts.hour).padStart(2, "0")}:00:00`;
     if (!byHour.has(hourKey)) {
       byHour.set(hourKey, {
         hour: hourKey,
@@ -824,7 +886,7 @@ async function aggregateHourlyByDay(rows, dayKey, timeZoneContext) {
     const model = row.model || "unknown";
     bucket.models[model] = (bucket.models[model] || 0) + (row.total_tokens || 0);
   }
-  return Array.from(byHour.values()).sort((a, b) => a.hour.localeCompare(b.hour));
+  return Array.from(byHour.values()).sort((a, b) => compareCodeUnits(a.hour, b.hour));
 }
 
 // ---------------------------------------------------------------------------
@@ -1097,7 +1159,7 @@ async function buildUsageMonthlyPayload(rows, url) {
     const model = row.model || "unknown";
     a.models[model] = (a.models[model] || 0) + (row.total_tokens || 0);
   }
-  return { from, to, data: Array.from(byMonth.values()).sort((a, b) => a.month.localeCompare(b.month)) };
+  return { from, to, data: Array.from(byMonth.values()).sort((a, b) => compareCodeUnits(a.month, b.month)) };
 }
 
 const USAGE_PAYLOAD_BUILDERS = {
@@ -1761,6 +1823,12 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     return crypto.createHash("sha256").update(`${runtime.baseUrl}\0${runtime.anonKey || ""}`).digest("hex");
   }
 
+  function isOfficialCutover(runtime) {
+    return runtime.baseUrl === CLOUDFLARE_API_URL &&
+      (instanceFingerprint ? instanceFingerprint === fingerprintFor({ baseUrl: DEFAULT_BASE_URL, anonKey: runtime.anonKey })
+        : runtime.sessionMigrationFrom === DEFAULT_BASE_URL);
+  }
+
   function readRuntimeSnapshot() {
     let config = {};
     let invalid = false;
@@ -1784,9 +1852,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     const fingerprint = fingerprintFor(runtime);
     if (fingerprint !== instanceFingerprint) {
       // device-login can persist the new URL before the dashboard first sees it.
-      const officialCutover = runtime.baseUrl === CLOUDFLARE_API_URL &&
-        (instanceFingerprint ? instanceFingerprint === fingerprintFor({ baseUrl: DEFAULT_BASE_URL, anonKey: runtime.anonKey })
-          : runtime.sessionMigrationFrom === DEFAULT_BASE_URL);
+      const officialCutover = isOfficialCutover(runtime);
       if (!officialCutover && (instanceFingerprint || runtime.baseUrl !== DEFAULT_BASE_URL)) {
         clearRelayCookies("backend instance changed");
         _nativeAuthPending = false; _nativeAuthExpiry = 0;
@@ -1828,15 +1894,27 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     }
   }
 
-  function accountViewFailureUntil(failureKey) {
-    const until = accountViewFailures.get(failureKey) || 0;
-    if (until > Date.now()) return until;
-    if (until) accountViewFailures.delete(failureKey);
-    return 0;
+  function isPlanDenial(error) {
+    return (error?.status === 402 || error?.status === 403) &&
+      (error.code === "cloud_membership_required" || error.code === "cloud_read_only_expired");
   }
 
-  function rememberAccountViewFailure(failureKey) {
-    accountViewFailures.set(failureKey, Date.now() + ACCOUNT_VIEW_FAILURE_BACKOFF_MS);
+  function rememberAccountViewFailure(failureKey, error) {
+    if (error?.status === 400) {
+      accountViewFailures.delete(failureKey);
+      return;
+    }
+    const previous = accountViewFailures.get(failureKey);
+    const rejected = error?.code === "auth_rejected" && error.status === 401;
+    const denied = isPlanDenial(error);
+    // Only extend the pause after repeated definitive rejections of the same
+    // credential. Network failures retain the normal short retry window.
+    const delay = rejected && previous?.rejected
+      ? Math.min(15 * 60_000, previous.delay * 2) : ACCOUNT_VIEW_FAILURE_BACKOFF_MS;
+    accountViewFailures.set(failureKey, {
+      until: Date.now() + delay, delay, rejected, denied,
+      reason: denied ? classifyAccountFallback(error) : "transient-backoff",
+    });
     // Refresh-token rotation or account switching can produce many keys over a
     // long-lived tray session. Bound the map without affecting the active key.
     while (accountViewFailures.size > 16) {
@@ -1858,7 +1936,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
           relayCookies.set(k, v);
           count++;
         }
-        if (count > 0) console.log(`[LocalAPI] Loaded ${count} relay cookies from ${cookiePath}`);
+        if (count > 0 && process.env.TOKENTRACKER_DEBUG) console.error(`[LocalAPI] Loaded ${count} relay cookies from ${cookiePath}`);
       }
     }
   } catch (e) {
@@ -2265,11 +2343,16 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       Boolean(uploadAtStart?.baselineKnown || uploadAtStart?.uploading);
     if (overlayApplies && (key !== (uploadAtStart?.key ?? "") || uploading)) return ACCOUNT_FALLBACK_UPLOAD_IN_PROGRESS;
     if (!delta) return cloud;
-    const plan = overlayBuildPlan(usageSlug, url, cloud);
+    // A combined response can cover one selected day and two longer rolling
+    // windows. Build the local delta once across all of those dates.
+    const combined = usageSlug === "tokentracker-usage-daily" && cloud.summary?.totals;
+    const plan = combined
+      ? overlayBuildPlan("tokentracker-usage-summary", url, { from: cloud.from, to: cloud.to, rolling: cloud.summary.rolling })
+      : overlayBuildPlan(usageSlug, url, cloud);
     if (!plan) return cloud;
     const [plus, minus] = await Promise.all([plan.build(delta.after, plan.url), plan.build(delta.before, plan.url)]);
     let newlyActiveDays;
-    if (usageSlug === "tokentracker-usage-summary") {
+    if (combined || usageSlug === "tokentracker-usage-summary") {
       // The cloud counts a day as active once any device uploaded a row for
       // it. Days this device had already uploaded rows for are active there;
       // a day only its pending rows touch is counted as new. (Another device
@@ -2324,14 +2407,19 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     const uploadAtStart = includeLocalPending ? readUploadStateSync(qp) : null;
     const runtime = getRuntime();
     if (runtime.configurationError) return ACCOUNT_FALLBACK_SIGNED_OUT;
-    const failureKey = `${runtime.baseUrl}\0${refreshToken}`;
     const sessionAtStart = getCloudAccountSessionGeneration();
     const cloudPrefAtStart = cloudSyncPrefGeneration;
+    // A single-device report can succeed even if the account-wide view is denied.
+    const scope = url.searchParams.get("device_scope") === "single_if_free" ? "single" : "account";
+    const keyFor = (token) => `${runtime.baseUrl}\0${token}\0${sessionAtStart}\0${cloudPrefAtStart}\0${scope}`;
+    let failureKey = keyFor(refreshToken);
     const params = new URLSearchParams(url.searchParams);
     params.sort();
-    const requestKey = `${failureKey}\0${sessionAtStart}\0${cloudPrefAtStart}\0${accountUploadState}\0${usageSlug}\0${params}`;
-    if (url.searchParams.get("refresh") !== "1" && accountViewFailureUntil(failureKey) > Date.now()) {
-      return "transient-backoff";
+    const requestKey = `${failureKey}\0${accountUploadState}\0${usageSlug}\0${params}`;
+    const failure = accountViewFailures.get(failureKey);
+    const automatic = url.searchParams.get("refresh") !== "1";
+    if (automatic && failure?.until > Date.now()) {
+      return failure.reason;
     }
     const envTimeout = process.env.TOKENTRACKER_HTTP_TIMEOUT_MS
       ? parseInt(process.env.TOKENTRACKER_HTTP_TIMEOUT_MS, 10)
@@ -2345,18 +2433,24 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     // served instead of timing out again.
     const responseTimeoutMs = envTimeout > 0 ? envTimeout : 4000;
     const requestTimeoutMs = responseTimeoutMs * ACCOUNT_VIEW_BACKGROUND_TIMEOUT_FACTOR;
+    let received = false;
     try {
       // An identical overlapping read shares the entire probe, including its
       // token mint. A healthy pending read must not look like a cloud outage
       // and trigger the native client's account recovery loop.
       let pending = accountViewInFlight.get(requestKey);
       if (!pending) {
-        pending = fetchAccountUsage({
+        // Once a plan denial expires, let one panel recheck access. Followers
+        // share only that decision and still fetch their own data on recovery.
+        const recheck = automatic && failure?.denied && scope === "account";
+        const preceding = recheck && failure.probe;
+        let sharedFailure = false;
+        const read = (token) => fetchAccountUsage({
           usageSlug,
           searchParams: url.searchParams,
           baseUrl: runtime.baseUrl || DEFAULT_BASE_URL,
           anonKey: runtime.anonKey,
-          refreshToken,
+          refreshToken: token,
           preferCloudflare: true,
           timeoutMs: requestTimeoutMs,
           onSessionRefreshed: (session) => {
@@ -2364,10 +2458,43 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
             if (sessionAtStart !== getCloudAccountSessionGeneration()) {
               throw Object.assign(new Error("Account session changed"), { code: "auth_session_changed" });
             }
-            if (session.refreshToken) setRelayRefreshToken(session.refreshToken);
+            if (session.refreshToken) {
+              setRelayRefreshToken(session.refreshToken);
+              if (recheck && accountViewFailures.get(failureKey) === failure) {
+                accountViewFailures.delete(failureKey);
+                accountViewFailures.set(keyFor(session.refreshToken), failure);
+              }
+              failureKey = keyFor(session.refreshToken);
+            }
             if (session.csrfToken) setRelayCsrfToken(session.csrfToken);
           },
         });
+        if (preceding) {
+          pending = preceding.then((denial) => {
+            if (denial) {
+              sharedFailure = true;
+              throw denial;
+            }
+            getRuntime();
+            const current = getRefreshTokenForCloud();
+            if (!current || sessionAtStart !== getCloudAccountSessionGeneration() ||
+                cloudPrefAtStart !== cloudSyncPrefGeneration) {
+              throw Object.assign(new Error("Account session changed"), { code: "auth_session_changed" });
+            }
+            failureKey = keyFor(current);
+            return read(current);
+          });
+        } else {
+          pending = read(refreshToken);
+          if (recheck) {
+            // A bad date or other query-specific error says nothing about
+            // access to another report. Never share a successful payload.
+            failure.probe = pending.then(
+              () => null,
+              (e) => isPlanDenial(e) || e?.status === 401 ? e : null,
+            );
+          }
+        }
         accountViewInFlight.set(requestKey, pending);
         const cleanup = () => {
           if (accountViewInFlight.get(requestKey) === pending) accountViewInFlight.delete(requestKey);
@@ -2377,7 +2504,9 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         // every caller has already stopped waiting.
         pending.then(
           (out) => { if (out && out.data != null) accountViewFailures.delete(failureKey); },
-          (e) => { if (e?.code !== "auth_session_changed") rememberAccountViewFailure(failureKey); },
+          (e) => {
+            if (!sharedFailure && e?.code !== "auth_session_changed") rememberAccountViewFailure(failureKey, e);
+          },
         );
       }
       let responseTimer;
@@ -2388,6 +2517,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       let out;
       try {
         out = await Promise.race([pending, responseDeadline]);
+        received = true;
       } finally {
         clearTimeout(responseTimer);
       }
@@ -2459,7 +2589,8 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       if (getRuntime().debug) {
         console.warn(`[LocalAPI] account view fallback (${reason}) for ${usageSlug}:`, e?.message || e);
       }
-      rememberAccountViewFailure(failureKey);
+      // A rejected shared probe already updated the cooldown once for all callers.
+      if (received) rememberAccountViewFailure(failureKey, e);
       return reason;
     }
   }
@@ -2624,9 +2755,13 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         return true;
       }
     }
+    const isWrapped = p === "/functions/tokentracker-wrapped" || p === "/functions/tokentracker-wrapped-html";
+    const isAchievements = p === "/functions/tokentracker-achievements";
     let selectedRuntime;
     try {
-      selectedRuntime = getRuntime();
+      // These reports use only local aggregates. Check the caller against the
+      // configured instance without reconciling cloud sessions or upload cursors.
+      selectedRuntime = isWrapped || isAchievements ? readRuntimeSnapshot().runtime : getRuntime();
     } catch (error) {
       // Keep repair controls available if a previous save persisted the new
       // target, but clearing old session state or saving its marker failed.
@@ -2892,6 +3027,20 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
               json(res, { error: "AUTH_UNAUTHORIZED", message: "Invalid or expired refresh token" }, 401);
               return true;
             }
+            if (
+              error?.code === "auth_rejected"
+              && error.status >= 400
+              && error.status < 500
+              && error.status !== 408
+              && error.status !== 429
+            ) {
+              json(res, {
+                code: error.code,
+                error: "AUTH_REJECTED",
+                message: error.message || `Auth request rejected (${error.status})`,
+              }, error.status);
+              return true;
+            }
             throw error;
           }
           if (rejectIfRefreshContextChanged()) return true;
@@ -3055,7 +3204,14 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         }
         res.end(resBody);
       } catch (e) {
-        json(res, { error: `Auth proxy error: ${e?.message || e}` }, 502);
+        const proxyCode = e?.code === "auth_network" || e?.code === "auth_timeout"
+          ? e.code
+          : "auth_proxy_error";
+        json(res, {
+          code: proxyCode,
+          error: "AUTH_PROXY_ERROR",
+          message: `Auth proxy error: ${describeFetchError(e)}`,
+        }, 502);
       }
       return true;
     }
@@ -3436,12 +3592,63 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         // The controller tracks the child, not this request: an account switch
         // must still be able to stop a sync that outlived its HTTP wait.
         controller.done = syncPromise.catch(() => {}).finally(() => activeCloudSyncs.delete(controller));
+        const trackerStateDir = path.dirname(qp);
+        const readQueuePending = () => {
+          try {
+            const queueState = JSON.parse(fs.readFileSync(path.join(trackerStateDir, "queue.state.json"), "utf8"));
+            return fs.statSync(qp).size > Number(queueState.offset || 0) ||
+              hasPendingHourlyRepairs(queueState);
+          } catch { return true; }
+        };
+        const isCloudOwnerSynced = (state, pending) => {
+          if (!state || !extraEnv.TOKENTRACKER_DEVICE_TOKEN) return false;
+          const verifiedOwnerId = browserSession?.ownerId || localSyncDeviceTokenUserId;
+          const lastSuccessMs = Number(state.lastSuccessMs || 0);
+          const lastErrorStatus = Number(state.lastErrorStatus || 0);
+          if (!verifiedOwnerId || lastSuccessMs <= 0) return false;
+          if (lastErrorStatus >= 400 && lastErrorStatus !== 429) return false;
+          if (lastSuccessMs >= syncStartedAt && pending) return false;
+          try {
+            if (readCloudUsageReset(trackerStateDir)) return false;
+            const owner = JSON.parse(fs.readFileSync(path.join(trackerStateDir, "cloud-upload-owner.json"), "utf8"));
+            const expectedBase = normalizeInstanceBaseUrl(localSyncBaseUrl || getRuntime().baseUrl);
+            const ownerBase = normalizeInstanceBaseUrl(owner?.baseUrl);
+            return owner?.ownerId === verifiedOwnerId &&
+              Boolean(expectedBase) &&
+              (ownerBase === expectedBase || (expectedBase === CLOUDFLARE_API_URL && dataBaseUrlFor(ownerBase) === CLOUDFLARE_API_URL));
+          } catch { return false; }
+        };
+        const readUploadThrottleState = () => {
+          try {
+            return JSON.parse(fs.readFileSync(path.join(trackerStateDir, "upload.throttle.json"), "utf8"));
+          } catch { return null; }
+        };
+        let throttledOwnerResponse = null;
         const result = await waitForSyncResponse(syncPromise).catch((error) => {
           if (uploadGeneration !== localCloudGeneration) throw Object.assign(new Error("Account session changed"), { code: "auth_session_changed", status: 409 });
           const failure = currentCloudUploadFailure(syncStartedAt, { backoff: auto && drain, deviceToken: extraEnv.TOKENTRACKER_DEVICE_TOKEN, attemptId: extraEnv.TOKENTRACKER_LOCAL_SYNC_ATTEMPT_ID });
+          if (auto && drain && !background && !publishAccount && browserSession && failure?.code === "SYNC_UPLOAD_BACKOFF") {
+            const state = readUploadThrottleState();
+            const pending = readQueuePending();
+            if (isCloudOwnerSynced(state, pending)) {
+              throttledOwnerResponse = {
+                ok: true,
+                uploaded: false,
+                pending,
+                throttled: true,
+                owner_synced: true,
+                ...(failure.nextAllowedAt ? { next_allowed_at: failure.nextAllowedAt } : {}),
+              };
+              return null;
+            }
+          }
           if (failure) Object.assign(error, failure);
           throw error;
         });
+        if (throttledOwnerResponse) {
+          json(res, throttledOwnerResponse);
+          return true;
+        }
         if (extraEnv.TOKENTRACKER_DEVICE_TOKEN && uploadGeneration !== localCloudGeneration) throw Object.assign(new Error("Account session changed"), { code: "auth_session_changed", status: 409 });
         const failure = currentCloudUploadFailure(syncStartedAt, { deviceToken: extraEnv.TOKENTRACKER_DEVICE_TOKEN, attemptId: extraEnv.TOKENTRACKER_LOCAL_SYNC_ATTEMPT_ID });
         if (failure) throw Object.assign(new Error("Cloud upload failed"), failure);
@@ -3453,16 +3660,15 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         } catch (_e) {
           // ignore if module load fails
         }
-        let cloudAccess = { uploaded: false, pending: true };
-        try {
-          const state = JSON.parse(fs.readFileSync(path.join(path.dirname(qp), "upload.throttle.json"), "utf8"));
+        let cloudAccess = { uploaded: false, pending: true, owner_synced: false };
+        const state = readUploadThrottleState();
+        if (state) {
           if (state.nextAllowedAtMs) cloudAccess.next_allowed_at = new Date(state.nextAllowedAtMs).toISOString();
           cloudAccess.uploaded = state.lastSuccessAttemptId === extraEnv.TOKENTRACKER_LOCAL_SYNC_ATTEMPT_ID &&
             Number(state.lastSuccessMs || 0) >= syncStartedAt;
-          const queueState = JSON.parse(fs.readFileSync(path.join(path.dirname(qp), "queue.state.json"), "utf8"));
-          cloudAccess.pending = fs.statSync(qp).size > Number(queueState.offset || 0) ||
-            hasPendingHourlyRepairs(queueState);
-        } catch { /* no upload has been attempted yet */ }
+          cloudAccess.pending = readQueuePending();
+          cloudAccess.owner_synced = isCloudOwnerSynced(state, cloudAccess.pending);
+        }
         json(res, { ok: true, ...result, ...cloudAccess });
       } catch (e) {
         json(res, { ok: false, error: e?.message, code: e?.code ?? null, recovery_url: e?.recoveryUrl ?? null, next_allowed_at: e?.nextAllowedAt ?? null, retry_after_seconds: e?.retryAfterMs ? Math.ceil(e.retryAfterMs / 1000) : null, stdout: e?.stdout || "", stderr: e?.stderr || "" }, e?.status || 500);
@@ -3471,12 +3677,38 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     }
 
     // --- wrapped (year-end summary, à la Spotify Wrapped) ---
-    if (p === "/functions/tokentracker-wrapped") {
+    if (isWrapped) {
       const yearParam = url.searchParams.get("year");
       const year = yearParam ? Number(yearParam) : null;
+      const tzParam = url.searchParams.get("tz");
+      const tzOffsetMinutes = tzParam != null && tzParam !== "" && Number.isFinite(Number(tzParam))
+        ? Number(tzParam)
+        : 0;
       const { rows, scope, excludedSources } = await scopedQueueRows(qp, url);
       const { aggregateWrapped } = require("./wrapped-aggregator");
-      const summary = aggregateWrapped(rows, year ? { year } : {});
+      const summary = aggregateWrapped(rows, {
+        ...(Number.isInteger(year) ? { year } : {}),
+        tzOffsetMinutes,
+      });
+
+      if (p === "/functions/tokentracker-wrapped-html") {
+        const { renderWrappedHtml } = require("./wrapped-html");
+        const lang = url.searchParams.get("lang");
+        const handle = url.searchParams.get("handle") || "";
+        const theme = url.searchParams.get("theme") === "pixel" ? "pixel" : undefined;
+        const html = renderWrappedHtml(summary, { handle, lang, theme });
+        const headers = {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-store",
+        };
+        if (url.searchParams.get("download") === "1") {
+          headers["Content-Disposition"] = `attachment; filename="tokentracker-wrapped-${summary.year}.html"`;
+        }
+        res.writeHead(200, headers);
+        res.end(html);
+        return true;
+      }
+
       json(res, { scope, excluded_sources: excludedSources, ...summary });
       return true;
     }
@@ -3987,7 +4219,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         // All-project total over the same range so the client can render
         // "share of everything you tracked" without a second request.
         range_total_tokens: rangeTotalTokens,
-        daily: Array.from(byDay.values()).sort((a, b) => a.day.localeCompare(b.day)),
+        daily: Array.from(byDay.values()).sort((a, b) => compareCodeUnits(a.day, b.day)),
         sources: Array.from(bySource.values())
           .sort((a, b) => b.total_tokens - a.total_tokens)
           .map(({ dayKeys, ...src }) => ({ ...src, days_active: dayKeys.size })),
@@ -4538,10 +4770,14 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       return true;
     }
 
-    // --- post-update changelog & seen-version watermark ---
+    // --- post-update changelog & seen-version / wrapped announcement watermarks ---
     // Persisted in config.json next to the queue so dynamic Windows loopback
-    // ports never lose the seen-version watermark stored in browser localStorage.
-    if (p === "/functions/tokentracker-whats-new" || p === "/functions/tokentracker-whats-new/ack") {
+    // ports and full WebView localStorage never lose dismissal watermarks.
+    if (
+      p === "/functions/tokentracker-whats-new" ||
+      p === "/functions/tokentracker-whats-new/ack" ||
+      p === "/functions/tokentracker-wrapped/announced"
+    ) {
       const { writeFileAtomic, chmod600IfPossible } = require("./fs");
       const configPath = path.join(path.dirname(qp), "config.json");
       const readConfigSafe = () => {
@@ -4578,6 +4814,66 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         }
       };
       const method = String(req.method || "GET").toUpperCase();
+
+      if (p === "/functions/tokentracker-wrapped/announced") {
+        const VALID_KEY_RE = /^tokentracker-wrapped-(?:announced|toolbar)-year(?:\.[0-9a-z]+)?$/;
+        const normalizeYear = (value) => {
+          const num = Number(value);
+          return Number.isInteger(num) && num >= 2000 && num <= 2100 ? num : 0;
+        };
+        if (method === "GET") {
+          const key = String(url.searchParams.get("key") || "");
+          if (!VALID_KEY_RE.test(key)) {
+            json(res, { ok: false, error: "invalid key" }, 400);
+            return true;
+          }
+          const config = readConfigSafe();
+          const map = config.wrappedAnnouncedYears && typeof config.wrappedAnnouncedYears === "object" && !Array.isArray(config.wrappedAnnouncedYears)
+            ? config.wrappedAnnouncedYears
+            : {};
+          json(res, { ok: true, year: normalizeYear(map[key]) });
+          return true;
+        }
+        if (method !== "POST") {
+          json(res, { error: "Method Not Allowed" }, 405);
+          return true;
+        }
+        if (!isAuthorizedLocalMutation(req)) {
+          json(res, { ok: false, error: "Unauthorized" }, 401);
+          return true;
+        }
+        let body = {};
+        try {
+          body = await readJsonBody(req);
+        } catch {
+          json(res, { ok: false, error: "invalid JSON" }, 400);
+          return true;
+        }
+        const key = String(body?.key || "");
+        const targetYear = normalizeYear(body?.year);
+        if (!VALID_KEY_RE.test(key) || !targetYear) {
+          json(res, { ok: false, error: "invalid key or year" }, 400);
+          return true;
+        }
+        let savedYear = targetYear;
+        try {
+          await withConfigLock(async () => {
+            const current = readConfigStrict();
+            const map = current.wrappedAnnouncedYears && typeof current.wrappedAnnouncedYears === "object" && !Array.isArray(current.wrappedAnnouncedYears)
+              ? { ...current.wrappedAnnouncedYears }
+              : {};
+            savedYear = Math.max(normalizeYear(map[key]), targetYear);
+            map[key] = savedYear;
+            current.wrappedAnnouncedYears = map;
+            await writeConfig(current);
+          });
+        } catch (error) {
+          json(res, { ok: false, error: error?.message || "failed to save wrapped announcement state" }, 500);
+          return true;
+        }
+        json(res, { ok: true, year: savedYear });
+        return true;
+      }
 
       if (p === "/functions/tokentracker-whats-new/ack") {
         if (method !== "POST") {
@@ -5033,13 +5329,27 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     }
 
     // --- achievements (local badges) ---
-    if (p === "/functions/tokentracker-achievements") {
+    if (isAchievements) {
       const timeZoneContext = getTimeZoneContext(url);
       const queueRows = await readQueueData(qp);
+      const { listAnnualAwards, listAnnualCatalog } = require("./wrapped-awards");
+      const emblems = require("./wrapped/emblems.json");
+      const annualAwards = listAnnualAwards(filterRowsByUsageScope(queueRows, getRequestedUsageScope(url)), {
+        tzOffsetMinutes: timeZoneContext.offsetMinutes,
+      });
+      // The one-time dashboard notice needs only the latest medal. Avoid
+      // opening the much larger per-project queue on dashboard startup.
+      if (url.searchParams.get("annual_only") === "1") {
+        const latest = annualAwards[0];
+        json(res, { award: latest ? { year: latest.year, ...latest.persona, emblem: emblems[latest.persona.id] } : null });
+        return true;
+      }
       const { projectRows } = await readProjectUsageContext(qp, url);
       json(res, {
         generated_at: new Date().toISOString(),
         achievements: computeLocalAchievements(queueRows, projectRows, { timeZoneContext }),
+        annual_awards: annualAwards,
+        annual_catalog: listAnnualCatalog(),
       });
       return true;
     }
@@ -5104,6 +5414,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         const forceRefresh = refreshParam === "1" || refreshParam === "true";
         if (forceRefresh) {
           resetUsageLimitsCache();
+          require("./doubao-cookies").resetDoubaoKeychainCooldown();
         }
         const data = await getUsageLimits({
           home: os.homedir(),
@@ -5185,6 +5496,45 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       // Pre-warming is purely opportunistic; never disturb normal serving.
     }
   };
+
+  // CLI-only read: reuse the normal signed-in account, without invoking
+  // instance reconciliation, sync, upload or local pending overlays.
+  handleLocalApi.readAccountYear = async ({ year, tzOffsetMinutes }) => {
+    const runtime = assertInsforgeRuntime(readRuntimeSnapshot().runtime);
+    const generation = getCloudAccountSessionGeneration();
+    function checkAccount() {
+      if (!getCloudSyncPref() || cloudUsageRebuildPending() ||
+          !instanceFingerprint || fingerprintFor(runtime) !== fingerprintFor(readRuntimeSnapshot().runtime) ||
+          (instanceFingerprint !== fingerprintFor(runtime) && !isOfficialCutover(runtime)) ||
+          generation !== getCloudAccountSessionGeneration()) {
+        throw new Error("Confirm your active cloud account in TokenTracker before exporting.");
+      }
+    }
+    checkAccount();
+    const refreshToken = getRefreshTokenForCloud();
+    if (!refreshToken) throw new Error("Sign in to TokenTracker to review all synced devices.");
+    const { baseUrl, anonKey } = runtime;
+    const { fetchAccountFunction, decodeJwtSub } = require("./cloud-account");
+    const session = await mintAccessToken({
+      baseUrl, anonKey, refreshToken, timeoutMs: runtime.httpTimeoutMs, throwOnFailure: true,
+    });
+    checkAccount();
+    if (!session?.accessToken) throw new Error("Account session unavailable.");
+    if (session.refreshToken) setRelayRefreshToken(session.refreshToken);
+    if (session.csrfToken) setRelayCsrfToken(session.csrfToken);
+    const result = await require("./wrapped-remote").readAccountYear({
+      year, tzOffsetMinutes,
+      publicIdentity: { baseUrl, userId: decodeJwtSub(session.accessToken) },
+      read: (kind, params) => fetchAccountFunction({
+        baseUrl, anonKey, accessToken: session.accessToken, preferCloudflare: true,
+        slug: "tokentracker-account-" + kind, searchParams: new URLSearchParams(params),
+        timeoutMs: runtime.httpTimeoutMs,
+      }),
+    });
+    checkAccount();
+    return result;
+  };
+
 
   return handleLocalApi;
 }

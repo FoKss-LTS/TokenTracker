@@ -69,6 +69,123 @@ function getModelPricing(model: string, source = "") {
   const exact = PUBLIC_MODEL_PRICING[model];
   if (exact) return exact;
   const lower = model.toLowerCase();
+  // Kimi K3.2 Flash (kimi-k3.2-flash / Kimi Code k3.2-flash) and the OpenAI
+  // Cyber models (gpt-6.2-cyber, gpt-6-cyber, gpt-5.6-cyber), official rates
+  // verified 2026-12-22. Same raw-id rule as the local matcher. Without it
+  // kimi-k3.2-flash bills at the kimi-k3 rate, kimi/k3.2-flash at kimi-k2.5,
+  // and gpt-5.6-cyber at the generic gpt-5.6 rate. Channel prefixes do not
+  // change the rate; reasoning-effort decorations keep it. -fast / -priority,
+  // -latest / -preview, dated snapshots, other suffixes, Batch/Flex, -free,
+  // Cline free/pass gateways and local routes stay at zero.
+  {
+    const rawNewId = model.toLowerCase().trim();
+    const foldedNewId = rawNewId.replace(/[^a-z0-9.]+/g, "-");
+    const kimiFlashSku = foldedNewId.match(
+      /(?:^|[^a-z0-9])(?:kimi-)?k3[.-]2-flash(?![0-9])(-.*)?$/,
+    );
+    const cyberSku = kimiFlashSku
+      ? null
+      : foldedNewId.match(/(?:^|[^a-z0-9])(gpt-6[.-]2-cyber|gpt-6-cyber|gpt-5[.-]6-cyber)(?![0-9])(-.*)?$/);
+    if (kimiFlashSku || cyberSku) {
+      const key = kimiFlashSku
+        ? "kimi-k3.2-flash"
+        : cyberSku![1].startsWith("gpt-6.2") || cyberSku![1].startsWith("gpt-6-2")
+          ? "gpt-6.2-cyber"
+          : cyberSku![1] === "gpt-6-cyber"
+            ? "gpt-6-cyber"
+            : "gpt-5.6-cyber";
+      const suffix = ((kimiFlashSku ? kimiFlashSku[1] : cyberSku![2]) || "").replace(/-+$/, "");
+      const allowed = /^(?:-(?:thinking|minimal|low|medium|high|xhigh|max))*$/;
+      const blockedRoute =
+        /^(?:local|unpriced)\//.test(rawNewId) ||
+        /(?:^|\/)cline-(?:free|pass)\//.test(rawNewId) ||
+        /(?:^|[^a-z0-9])cline-(?:free|pass)[-/]/.test(lower) ||
+        /(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(rawNewId) ||
+        rawNewId.endsWith("-free") ||
+        rawNewId.endsWith(":free");
+      if (blockedRoute || !allowed.test(suffix)) return ZERO_PRICING;
+      return PUBLIC_MODEL_PRICING[key];
+    }
+  }
+  // Claude Opus 5.5 fast mode and Claude Fable 5.1 (verified 2026-12-21).
+  // Same raw-id rule as report-pricing.ts. Without it opus-5-5-fast bills at
+  // the Opus 5.5 standard rate and fable-5-1 at the Fable 5 cache-hit rate.
+  {
+    const rawClaudeId = model.toLowerCase().trim();
+    const foldedClaudeId = rawClaudeId.replace(/[^a-z0-9.]+/g, "-");
+    // Opus 5.5 fast is recognised when the id carries a `fast` token anywhere
+    // after the version (opus-5-5-fast, opus-5-5-thinking-fast,
+    // opus-5-5-20261201-thinking-fast, version-first 5.5-opus-fast).
+    const opusSku = foldedClaudeId.match(
+      /(?:^|[^a-z0-9])(?:claude-)?(?:opus-5[.-]5|5[.-]5-opus)(-.*)?$/,
+    );
+    const opusFast = !!opusSku && /(?:^|-)fast(?:-|$)/.test(opusSku[1] || "");
+    // `faster` / `fastx` are not the fast SKU; stop before contained exact
+    // matching can treat them as claude-opus-5.5-fast.
+    if (opusSku && !opusFast && /(?:^|-)fast/.test(opusSku[1] || "")) {
+      return ZERO_PRICING;
+    }
+    const fableSku = opusFast
+      ? null
+      : foldedClaudeId.match(/(?:^|[^a-z0-9])(?:claude-)?fable-5[.-]1(.*)$/);
+    if (opusFast || fableSku) {
+      const fastSku = opusFast;
+      const decoration = "(?:thinking|minimal|low|medium|high|xhigh|max)";
+      const allowed = new RegExp(
+        `^(?:-(?:${decoration}|${fastSku ? "fast|" : ""}default|\\d{8}|v\\d+-\\d+))*$`,
+      );
+      const suffix = ((fastSku ? opusSku?.[1] : fableSku?.[1]) || "").replace(/-+$/, "");
+      const blockedClaudeRoute =
+        /^(?:local|unpriced)\//.test(rawClaudeId) ||
+        /(?:^|\/)cline-(?:free|pass)\//.test(rawClaudeId) ||
+        /(?:^|[^a-z0-9])cline-(?:free|pass)[-/]/.test(lower) ||
+        /(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(rawClaudeId) ||
+        rawClaudeId.endsWith("-free") ||
+        rawClaudeId.endsWith(":free");
+      if (blockedClaudeRoute || !allowed.test(suffix)) return ZERO_PRICING;
+      return PUBLIC_MODEL_PRICING[fastSku ? "claude-opus-5-5-fast" : "claude-fable-5-1"];
+    }
+    // Claude Opus 5.6 (standard $4/$20, fast mode $8/$40) and Claude Sonnet
+    // 5.6 ($2/$10), official rates verified 2026-12-22. Without this, opus-5-6
+    // ids fall to the broad `opus-5` fallback ($5/$25). Same decoration and
+    // route rules as the Opus 5.5 fast / Fable 5.1 block above. Sonnet 5.6 has
+    // no published fast SKU, so a `fast` marker leaves it at zero. The minor
+    // must end or be followed by a non-digit so claude-opus-5-60 keeps its
+    // existing fallback.
+    {
+      const opus56Sku = foldedClaudeId.match(
+        /(?:^|[^a-z0-9])(?:claude-)?(?:opus-5[.-]6(?![0-9])|5[.-]6-opus)(-.*)?$/,
+      );
+      const sonnet56Sku = opus56Sku
+        ? null
+        : foldedClaudeId.match(
+            /(?:^|[^a-z0-9])(?:claude-)?(?:sonnet-5[.-]6(?![0-9])|5[.-]6-sonnet)(-.*)?$/,
+          );
+      const sku56 = opus56Sku || sonnet56Sku;
+      if (sku56) {
+        const suffix56 = (sku56[1] || "").replace(/-+$/, "");
+        const fast56 = /(?:^|-)fast(?:-|$)/.test(suffix56);
+        const key56 = opus56Sku
+          ? fast56
+            ? "claude-opus-5-6-fast"
+            : "claude-opus-5-6"
+          : "claude-sonnet-5-6";
+        const decoration56 = "(?:thinking|minimal|low|medium|high|xhigh|max)";
+        const allowed56 = new RegExp(
+          `^(?:-(?:${decoration56}|${opus56Sku && fast56 ? "fast|" : ""}default|\\d{8}|v\\d+-\\d+))*$`,
+        );
+        const blockedClaudeRoute56 =
+          /^(?:local|unpriced)\//.test(rawClaudeId) ||
+          /(?:^|\/)cline-(?:free|pass)\//.test(rawClaudeId) ||
+          /(?:^|[^a-z0-9])cline-(?:free|pass)[-/]/.test(lower) ||
+          /(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(rawClaudeId) ||
+          rawClaudeId.endsWith("-free") ||
+          rawClaudeId.endsWith(":free");
+        if (blockedClaudeRoute56 || !allowed56.test(suffix56)) return ZERO_PRICING;
+        return PUBLIC_MODEL_PRICING[key56];
+      }
+    }
+  }
   if (/(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(lower)) return ZERO_PRICING;
   if (source === "cline" && lower.endsWith(":free")) return ZERO_PRICING;
   // Free gateway SKUs append `-free` to the paid id (deepseek-v4.1-flash-free,
@@ -87,10 +204,10 @@ function getModelPricing(model: string, source = "") {
   const gpt63 = lower.trim().match(/gpt-6[.-]3(?:-(.*))?$/);
   if (gpt63) {
     const known =
-      /^astra(?:-?(?:low|medium|high|xhigh|max)(?:-fast)?|-fast)?$/.exec(
+      /^(astra-law|astra)(?:-?(?:low|medium|high|xhigh|max)(?:-fast)?|-fast)?$/.exec(
         gpt63[1] || "",
       );
-    return known ? PUBLIC_MODEL_PRICING["gpt-6.3-astra"] : ZERO_PRICING;
+    return known ? PUBLIC_MODEL_PRICING[`gpt-6.3-${known[1]}`] : ZERO_PRICING;
   }
   const gpt62 = lower.trim().match(/gpt-6[.-]2(?:-(.*))?$/);
   if (gpt62) {
@@ -154,6 +271,12 @@ function getModelPricing(model: string, source = "") {
     );
   if (gemini4) return PUBLIC_MODEL_PRICING[`gemini-4-${gemini4[1]}`];
   if (
+    /(?:^|\/)(?:gemini-helium|gemini-?4-?helium)(?:-(?:control|tiered)(?:-(?:minimal|low|medium|high|xhigh))?|-(?:minimal|low|medium|high|xhigh)(?:-(?:control|tiered))?)?$/.test(
+      lower.trim(),
+    )
+  )
+    return PUBLIC_MODEL_PRICING["gemini-helium"];
+  if (
     /(?:^|\/)muse-wonder-1[.-]0(?:-(?:minimal|low|medium|high|xhigh|extra-high|max))?$/.test(
       lower,
     )
@@ -212,6 +335,14 @@ function getModelPricing(model: string, source = "") {
   if (lower.includes("kimi")) return PUBLIC_MODEL_PRICING["kimi-k2.5"];
   if (lower.includes("mimo-v2-pro-free"))
     return PUBLIC_MODEL_PRICING["mimo-v2-pro-free"];
+  if (!/(?:^|[^a-z0-9])cline-(?:free|pass)[-/]/.test(lower)) {
+    if (/(?:^|\/)mimo-v2\.6-pro-ultraspeed$/.test(lower.trim()))
+      return PUBLIC_MODEL_PRICING["mimo-v2.6-pro-ultraspeed"];
+    if (/(?:^|\/)mimo-v2\.6-pro$/.test(lower.trim()))
+      return PUBLIC_MODEL_PRICING["mimo-v2.6-pro"];
+    if (/(?:^|\/)mimo-v2\.6-flash$/.test(lower.trim()))
+      return PUBLIC_MODEL_PRICING["mimo-v2.6-flash"];
+  }
   if (lower.includes("mimo-v2.5-pro"))
     return PUBLIC_MODEL_PRICING["mimo-v2.5-pro"];
   if (lower.includes("mimo-v2.5")) return PUBLIC_MODEL_PRICING["mimo-v2.5"];
@@ -230,6 +361,11 @@ function getModelPricing(model: string, source = "") {
     return PUBLIC_MODEL_PRICING["glm-4.7-flash"];
   if (lower.includes("glm-4.7")) return PUBLIC_MODEL_PRICING["glm-4.7"];
   if (lower.includes("glm-4.6")) return PUBLIC_MODEL_PRICING["glm-4.6"];
+  if (lower.includes("glm-5.4")) return PUBLIC_MODEL_PRICING["glm-5.4"];
+  if (lower.includes("glm-5.3-flashx-legal"))
+    return PUBLIC_MODEL_PRICING["glm-5.3-flashx-legal"];
+  if (lower.includes("glm-5.3-flashx"))
+    return PUBLIC_MODEL_PRICING["glm-5.3-flashx"];
   if (lower.includes("glm-5.3-flash"))
     return PUBLIC_MODEL_PRICING["glm-5.3-flash"];
   if (lower.includes("glm-5.3")) return PUBLIC_MODEL_PRICING["glm-5.3"];
@@ -256,6 +392,9 @@ function getModelPricing(model: string, source = "") {
   if (lower.includes("composer")) return PUBLIC_MODEL_PRICING["composer-1"];
   if (lower.includes("fugu")) return PUBLIC_MODEL_PRICING["sakana/fugu-ultra"];
   if (lower.includes("longcat")) return PUBLIC_MODEL_PRICING["longcat-2.0"];
+  if (/(?:^|\/)step-5-preview$/.test(lower.trim()))
+    return PUBLIC_MODEL_PRICING["step-5-preview"];
+  if (/(?:^|\/)step-5$/.test(lower.trim())) return PUBLIC_MODEL_PRICING["step-5"];
   if (lower.includes("step-3.7-flash"))
     return PUBLIC_MODEL_PRICING["step-3.7-flash"];
   if (lower.includes("step-3.5-flash"))

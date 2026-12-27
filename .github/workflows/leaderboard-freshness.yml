@@ -12,8 +12,8 @@ name: leaderboard freshness
 # generated_at timestamp. If a period's snapshot goes stale past its refresh
 # cadence, it opens (or updates) a GitHub issue.
 #
-# Read-only: hits the public leaderboard endpoint with no credentials. No prod
-# DB access, no secrets beyond the default GITHUB_TOKEN used to file the alert.
+# The leaderboard probe uses the public API. Its issue-writing token is not
+# shared with the separate, read-only capacity and maintenance checks.
 
 on:
   schedule:
@@ -29,41 +29,72 @@ permissions:
   issues: write
 
 jobs:
+  cloud-health:
+    if: github.repository == 'xiufengsun/TokenTracker' && github.ref == 'refs/heads/main' && vars.TT_CLOUD_HEALTH == 'enabled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    environment:
+      name: cloudflare-monitor
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: cloudflare/scripts
+      - name: Check shared D1 storage and Workers Paid budgets
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.TT_CF_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.TT_CF_ANALYTICS_TOKEN }}
+        run: python3 -I cloudflare/scripts/watch-budget.py --account --billing-day 21
+      - name: Check maintenance progress and community freshness
+        if: success() || failure()
+        run: python3 -I cloudflare/scripts/watch-budget.py --maintenance
+
   probe:
     runs-on: ubuntu-latest
     env:
-      API: https://srctyff5.us-east.insforge.app/functions/tokentracker-leaderboard
-      # Staleness budgets (hours). Each period's cron cadence + generous slack:
-      #   total  — hourly cron, alert if > 25h stale
-      #   month  — every 2h cron, alert if > 6h stale
-      #   week   — no cron (read-path self-heal), lenient 30h
-      TOTAL_MAX_H: "25"
-      MONTH_MAX_H: "6"
-      WEEK_MAX_H: "30"
+      API: https://api.tokentracker.cc/functions/tokentracker-leaderboard
+      # Allow one missed half-hour refresh, or one hour of slack for lifetime.
+      TOTAL_MAX_MIN: "420"
+      MONTH_MAX_MIN: "60"
+      WEEK_MAX_MIN: "60"
     steps:
-      - name: Probe generated_at per period
+      - name: Verify the serving Worker and snapshot age per period
         id: probe
         run: |
           set -euo pipefail
           stale=""
+          response=$(mktemp)
+          trap 'rm -f "$response"' EXIT
           check() {
-            local period="$1" budget_h="$2"
-            local gen
-            gen=$(curl -sS --max-time 20 "$API?period=$period&limit=1" | jq -r '.generated_at // empty')
-            if [ -z "$gen" ]; then
-              stale="${stale}- \`$period\`: no generated_at in response (endpoint error?)\n"
+            local period="$1" budget="$2" gen age revision
+            if ! revision=$(curl -fsS --max-time 20 -o "$response" -w '%header{x-tt-worker-commit}' \
+              "$API?period=$period&limit=100&offset=0&tools=1"); then
+              stale="${stale}- \`$period\` request failed\\n"
               return
             fi
-            local age_h
-            age_h=$(( ( $(date -u +%s) - $(date -u -d "$gen" +%s) ) / 3600 ))
-            echo "$period: generated_at=$gen age=${age_h}h budget=${budget_h}h"
-            if [ "$age_h" -gt "$budget_h" ]; then
-              stale="${stale}- \`$period\`: ${age_h}h stale (budget ${budget_h}h, last refresh $gen)\n"
+            if [[ ! "$revision" =~ ^[0-9a-f]{40}$ ]]; then
+              stale="${stale}- \`$period\` is not serving an identifiable Worker build\\n"
+            fi
+            if ! gen=$(jq -er 'select((.entries | type) == "array" and (.entries | length) > 0 and (.tools | type) == "array") | .generated_at // empty' "$response"); then
+              stale="${stale}- \`$period\` failed or returned an empty snapshot\\n"
+              return
+            fi
+            if ! age=$(node -e 'const t=Date.parse(process.argv[1]); if(!Number.isFinite(t)) process.exit(1); console.log(Math.floor((Date.now()-t)/60000))' "$gen"); then
+              stale="${stale}- \`$period\` returned an invalid timestamp\\n"
+              return
+            fi
+            echo "$period generated_at=$gen age=${age}m budget=${budget}m"
+            if [ "$age" -lt -1 ] || [ "$age" -gt "$budget" ]; then
+              stale="${stale}- \`$period\` is ${age} minutes old (budget ${budget} minutes)\\n"
             fi
           }
-          check total "$TOTAL_MAX_H"
-          check month "$MONTH_MAX_H"
-          check week  "$WEEK_MAX_H"
+          check total "$TOTAL_MAX_MIN"
+          check month "$MONTH_MAX_MIN"
+          check week "$WEEK_MAX_MIN"
           if [ -n "$stale" ]; then
             {
               echo "stale<<EOF"

@@ -109,6 +109,7 @@ export function MenuBarSection() {
   // toggles + actions that don't have a visual analogue.
   const launchAtLogin = Boolean(settings?.launchAtLogin);
   const launchSilently = Boolean(settings?.launchSilently);
+  const quitOnClose = settings?.quitOnClose === true;
   const toastOnReset = settings?.toastOnReset !== false;
   const confettiOnReset = settings?.confettiOnReset !== false;
   const launchAtLoginSupported = settings?.launchAtLoginSupported !== false;
@@ -189,6 +190,19 @@ export function MenuBarSection() {
               checked={launchSilently}
               onChange={() => setSetting("launchSilently", !launchSilently)}
               ariaLabel={copy("settings.menubar.silentStart")}
+            />
+          }
+        />
+      ) : null}
+      {isWindows && settings?.quitOnCloseSupported === true ? (
+        <SettingsRow
+          label={copy("settings.menubar.quitOnClose")}
+          hint={copy("settings.menubar.quitOnCloseHint")}
+          control={
+            <ToggleSwitch
+              checked={quitOnClose}
+              onChange={() => setSetting("quitOnClose", !quitOnClose)}
+              ariaLabel={copy("settings.menubar.quitOnClose")}
             />
           }
         />
@@ -355,7 +369,7 @@ export function NativeAppFooter() {
   const modalCancel = copy("settings.menubar.updates.modalCancel");
 
   return (
-    <div className="mt-6 flex flex-col items-center justify-center gap-4 text-xs text-oai-gray-500 dark:text-oai-gray-500">
+    <div className="mt-6 flex flex-col items-center justify-center gap-4 text-xs text-oai-gray-500 dark:text-oai-gray-400">
       <div className="flex flex-wrap items-center justify-center gap-2">
         {showNativeInfo ? (
           <>

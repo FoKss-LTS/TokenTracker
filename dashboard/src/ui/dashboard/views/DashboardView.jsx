@@ -17,6 +17,7 @@ import { Shell, Card } from "../../components";
 import { CostAnalysisModal } from "../components/CostAnalysisModal.jsx";
 import { DataDetails } from "../components/DataDetails.jsx";
 import { StatsPanel } from "../components/StatsPanel.jsx";
+import { WrappedBanner } from "../components/WrappedBanner.jsx";
 import { UsageOverview } from "../components/UsageOverview.jsx";
 import { TrendMonitor } from "../components/TrendMonitor.jsx";
 import { SortableCard } from "../components/SortableCard.jsx";
@@ -26,6 +27,7 @@ import { SessionInsightsCard } from "../components/SessionInsightsCard.jsx";
 import { LoginCard } from "../../../components/LoginCard.jsx";
 import { DashboardSkeleton } from "../../../components/DashboardSkeleton.jsx";
 import { cn } from "../../../lib/cn";
+import { isMockEnabled } from "../../../lib/mock-mode";
 import { LogoCarousel } from "../../marketing/LogoCarousel.jsx";
 import { AGENT_LOGOS } from "../../marketing/agent-logos.js";
 
@@ -137,6 +139,7 @@ export function DashboardView(props) {
     trendFromForDisplay,
     trendToForDisplay,
     trendZoomConfig,
+    trendYearRows,
     onSessionDrilldown,
     usageFrom,
     usageTo,
@@ -172,6 +175,7 @@ export function DashboardView(props) {
     usageLoadingState,
     announceUsageLoading,
     initialDashboardLoading,
+    usageError,
     fleetData,
     hasDetailsActual,
     dailyEmptyPrefix,
@@ -214,9 +218,14 @@ export function DashboardView(props) {
   const header = null;
   const footer = null;
 
+  // The permanent entry is independent of the period, filters and dismissed announcement.
+  const wrappedHref = (isLocalMode || accountView) && !publicMode && !screenshotMode && !isMockEnabled()
+    ? "/wrapped?from=dashboard" : null;
+
   // Ignore removed promotional cards in older saved layouts before registering sortable items.
   const leftVisible = {
     statsPanel: true,
+    annualReview: Boolean(wrappedHref),
     installCopy: shouldShowInstall,
     activityHeatmap: Boolean(activityHeatmapBlock),
     deviceUsage: Boolean(deviceUsageBlock),
@@ -255,6 +264,8 @@ export function DashboardView(props) {
           </FadeIn>
         );
       }
+      case "annualReview":
+        return <FadeIn delay={delay}><WrappedBanner to={wrappedHref} /></FadeIn>;
       case "installCopy": {
         return (
           <FadeIn delay={delay}>
@@ -297,6 +308,7 @@ export function DashboardView(props) {
               timeZoneLabel={trendTimeZoneLabel}
               showTimeZoneLabel={false}
               zoomConfig={trendZoomConfig}
+              yearRows={trendYearRows}
               onSessionDrilldown={onSessionDrilldown}
             />
           </FadeIn>
@@ -346,6 +358,7 @@ export function DashboardView(props) {
               loading={usageLoadingState}
               announceLoading={announceUsageLoading}
               onOpenShare={screenshotMode ? null : onOpenShare}
+              wrappedHref={activeDays > 0 || summaryTotalTokensRaw > 0 ? wrappedHref : null}
               customFrom={customFrom}
               allowTimes={allowTimes}
               customTimes={customTimes}
@@ -381,6 +394,7 @@ export function DashboardView(props) {
               dailyEmptyPrefix={dailyEmptyPrefix}
               installSyncCmd={installSyncCmd}
               dailyEmptySuffix={dailyEmptySuffix}
+              usageError={usageError}
               detailsColumns={detailsColumns}
               ariaSortFor={ariaSortFor}
               toggleSort={toggleSort}

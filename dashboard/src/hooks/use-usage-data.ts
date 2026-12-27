@@ -18,6 +18,11 @@ import { isLocalDashboardHost } from "../lib/host-mode";
 const USAGE_CACHE_INDEX_KEY = "tokentracker.usage-cache-index";
 const USAGE_CACHE_MAX_ENTRIES = 24;
 
+function isAccessDenied(error: unknown) {
+  const response = error as { status?: number; statusCode?: number } | null;
+  return [401, 402, 403].includes(Number(response?.status ?? response?.statusCode));
+}
+
 export function useUsageData({
   baseUrl,
   accessToken,
@@ -47,6 +52,7 @@ export function useUsageData({
   const [fetchedAt, setFetchedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
   const mockEnabled = isMockEnabled();
   const tokenReady = isAccessTokenReady(accessToken);
   const cacheAllowed = !guestAllowed && !mockEnabled;
@@ -75,6 +81,7 @@ export function useUsageData({
     setSource("edge");
     setFetchedAt(null);
     setError(null);
+    setErrorCode(null);
     setLoading(true);
   }, [scopeKey]);
 
@@ -147,84 +154,48 @@ export function useUsageData({
 
   const refresh = useCallback(async () => {
     const isCurrent = beginRequest();
-    const resolvedToken = await resolveAuthAccessToken(accessToken);
-    const cloudToken = useCloud ? await resolveAuthAccessToken(accountAccessToken) : null;
+    const resolvedToken = await resolveAuthAccessToken(useCloud ? accountAccessToken : accessToken);
     if (!isCurrent()) return;
     // 本地模式允许空 token；云端模式必须 resolve 到一个 JWT 字符串
     if (!resolvedToken && !mockEnabled && !isLocalMode && !useCloud) return;
-    if (useCloud && !cloudToken) {
+    if (useCloud && !resolvedToken) {
       // Cloud scope but the JWT could not be resolved/refreshed (refresh token
       // also dead). Surface an explicit error + stop loading instead of a bare
       // return, which previously left the panel stuck in a silent spinner.
       setError("Your session expired. Please sign in again to view account data.");
+      setErrorCode("session_expired");
       setLoading(false);
       return;
     }
     const dailyFetcher = useCloud ? fetchCloudUsageDaily : getUsageDaily;
     const summaryFetcher = useCloud ? fetchCloudUsageSummary : getUsageSummary;
-    const tokenForFetch = useCloud ? cloudToken : resolvedToken;
     setLoading(true);
     setError(null);
+    setErrorCode(null);
     try {
       let dailyRes = null;
       let summaryRes = null;
-      if (includeDaily) {
-        if (includeSummary) {
-          const [dailyResult, summaryResult] = await Promise.allSettled([
-            dailyFetcher({
-              baseUrl,
-              accessToken: tokenForFetch,
-              from,
-              to,
-              device: deviceId,
-              profile: useCloud ? null : profile,
-              timeZone,
-              tzOffsetMinutes,
-              ...(timeWindow && !useCloud ? { timeWindow } : {}),
-            }),
-            summaryFetcher({
-              baseUrl,
-              accessToken: tokenForFetch,
-              from,
-              to,
-              device: deviceId,
-              profile: useCloud ? null : profile,
-              timeZone,
-              tzOffsetMinutes,
-              ...(timeWindow && !useCloud ? { timeWindow } : {}),
-              rolling: true,
-            }),
-          ]);
-          if (dailyResult.status === "rejected") throw dailyResult.reason;
-          dailyRes = dailyResult.value;
-          summaryRes = summaryResult.status === "fulfilled" ? summaryResult.value : null;
-        } else {
-          dailyRes = await dailyFetcher({
-            baseUrl,
-            accessToken: tokenForFetch,
-            from,
-            to,
-            device: deviceId,
-            profile: useCloud ? null : profile,
-            timeZone,
-            tzOffsetMinutes,
-            ...(timeWindow && !useCloud ? { timeWindow } : {}),
-          });
-        }
-      } else if (includeSummary) {
-        summaryRes = await summaryFetcher({
-          baseUrl,
-          accessToken: tokenForFetch,
-          from,
-          to,
-          device: deviceId,
-          profile: useCloud ? null : profile,
-          timeZone,
-          tzOffsetMinutes,
-          ...(timeWindow && !useCloud ? { timeWindow } : {}),
-          rolling: true,
+      const params = {
+        baseUrl, accessToken: resolvedToken, from, to, device: deviceId,
+        profile: useCloud ? null : profile, timeZone, tzOffsetMinutes,
+        ...(timeWindow && !useCloud ? { timeWindow } : {}),
+      };
+      if (includeDaily && includeSummary && !useCloud) {
+        const [dailyResult, summaryResult] = await Promise.allSettled([
+          dailyFetcher(params),
+          summaryFetcher({ ...params, rolling: true }),
+        ]);
+        if (dailyResult.status === "rejected") throw dailyResult.reason;
+        dailyRes = dailyResult.value;
+        if (summaryResult.status === "fulfilled") summaryRes = summaryResult.value;
+      } else if (includeDaily) {
+        dailyRes = await dailyFetcher({
+          ...params, ...(useCloud && includeSummary ? { includeSummary: true } : {}),
         });
+      } else if (includeSummary) {
+        summaryRes = await summaryFetcher({ ...params, rolling: true });
       }
+      if (!isCurrent()) return;
 
       let nextDaily = includeDaily && Array.isArray(dailyRes?.data) ? dailyRes.data : [];
       if (includeDaily) {
@@ -240,24 +211,15 @@ export function useUsageData({
       let nextRolling = includeSummary
         ? summaryRes?.rolling || dailyRes?.summary?.rolling || null
         : null;
-      if (includeSummary && includeDaily && !nextSummary && !summaryRes) {
+      if (useCloud && includeSummary && includeDaily && !nextSummary) {
         try {
-          const fallback = await summaryFetcher({
-            baseUrl,
-            accessToken: tokenForFetch,
-            from,
-            to,
-            device: deviceId,
-            profile: useCloud ? null : profile,
-            timeZone,
-            tzOffsetMinutes,
-            ...(timeWindow && !useCloud ? { timeWindow } : {}),
-            rolling: true,
-          });
+          // Older Workers ignore include_summary. Only those need the second request.
+          const fallback = await summaryFetcher({ ...params, rolling: true });
           nextSummary = fallback?.totals || null;
           nextRolling = fallback?.rolling || nextRolling;
-        } catch (_e) {
-          // Ignore summary fallback errors when daily data is available.
+        } catch (error) {
+          if (isAccessDenied(error)) throw error;
+          // A temporary summary failure still permits the daily view.
         }
       }
       const nowIso = new Date().toISOString();
@@ -286,7 +248,9 @@ export function useUsageData({
       }
     } catch (e) {
       if (!isCurrent()) return;
-      if (cacheAllowed) {
+      const err = e as any;
+      const accessDenied = isAccessDenied(err);
+      if (cacheAllowed && !accessDenied) {
         const cached = readCache();
         if (cached?.summary || (!includeSummary && Array.isArray(cached?.daily))) {
           setSummary(cached.summary);
@@ -303,9 +267,10 @@ export function useUsageData({
           setSource("cache");
           setFetchedAt(cached.fetchedAt || null);
           setError(null);
+          setErrorCode(null);
         } else {
-          const err = e as any;
           setError(err?.message || String(err));
+          setErrorCode(typeof err?.code === "string" ? err.code : null);
           setDaily([]);
           setSummary(null);
           setRolling(null);
@@ -313,8 +278,9 @@ export function useUsageData({
           setFetchedAt(null);
         }
       } else {
-        const err = e as any;
+        if (accessDenied) clearCache();
         setError(err?.message || String(err));
+        setErrorCode(typeof err?.code === "string" ? err.code : null);
         setDaily([]);
         setSummary(null);
         setRolling(null);
@@ -365,6 +331,7 @@ export function useUsageData({
       setSummary(null);
       setRolling(null);
       setError(null);
+      setErrorCode(null);
       setLoading(false);
       setSource("edge");
       setFetchedAt(null);
@@ -376,6 +343,7 @@ export function useUsageData({
       setSummary(null);
       setRolling(null);
       setError(null);
+      setErrorCode(null);
       setSource("edge");
       setFetchedAt(null);
     } else {
@@ -395,6 +363,7 @@ export function useUsageData({
         setSource("cache");
         setFetchedAt(cached.fetchedAt || null);
         setError(null);
+        setErrorCode(null);
       } else {
         // The selected range has no matching cache. Remove the previous
         // range immediately so its numbers never render under the new tab.
@@ -404,6 +373,7 @@ export function useUsageData({
         setSource("edge");
         setFetchedAt(null);
         setError(null);
+        setErrorCode(null);
       }
     }
     setLoading(true);
@@ -430,7 +400,9 @@ export function useUsageData({
   // most every ~20s); this closes the *display* refresh gap. Throttled so
   // rapid window switches don't hammer the edge.
   useEffect(() => {
-    if (typeof window === "undefined" || typeof document === "undefined") return;
+    // DashboardPage refreshes account totals, daily rows and the other cards
+    // together. Avoid a second pair of per-hook reads on the same focus event.
+    if (accountView || typeof window === "undefined" || typeof document === "undefined") return;
     const MIN_GAP_MS = 15_000;
     let lastAt = Date.now(); // mount already fired the initial fetch above
     const maybeRefresh = () => {
@@ -446,7 +418,7 @@ export function useUsageData({
       window.removeEventListener("focus", maybeRefresh);
       document.removeEventListener("visibilitychange", maybeRefresh);
     };
-  }, [refresh]);
+  }, [accountView, refresh]);
 
   const normalizedSource = mockEnabled ? "mock" : source;
 
@@ -458,6 +430,7 @@ export function useUsageData({
     fetchedAt,
     loading,
     error,
+    errorCode,
     refresh,
   };
 }

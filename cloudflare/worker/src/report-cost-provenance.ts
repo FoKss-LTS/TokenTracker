@@ -184,19 +184,47 @@ const evidenceFingerprint =
   COST_TOKEN_FIELDS.map(uncovered).join(",") +
   ") END";
 export function rankedCostRows() {
-  const partition =
-    "PARTITION BY user_id,cluster,hour_start,source,model ORDER BY total_tokens DESC,updated_at DESC";
-  return `ranked_cost AS (
-    SELECT *,row_number() OVER (${partition},${hasReport} DESC,(cost_coverage IS NOT NULL) DESC,device_id) AS place,
-      min(${evidenceFingerprint}) OVER tied AS least_report,max(${evidenceFingerprint}) OVER tied AS greatest_report,
-      min(json_array(${COST_TOKEN_FIELDS})) OVER tied AS min_basis,max(json_array(${COST_TOKEN_FIELDS})) OVER tied AS max_basis
-    FROM base WHERE ${relevantCostSql} WINDOW tied AS (${partition} RANGE BETWEEN CURRENT ROW AND CURRENT ROW)
-  ), ranked_plain AS (
-    SELECT *,row_number() OVER (${partition}) AS place FROM base WHERE NOT ${relevantCostSql}
+  const values = [
+    "total_tokens",
+    ...COST_TOKEN_FIELDS,
+    "conversations",
+    "updated_at",
+    "total_cost_usd",
+    "cost_coverage",
+  ];
+  // Join only the selected keys. A LEFT JOIN to a UNION view can materialize
+  // every owner's history even for a single hour.
+  const winner = (table: string) => `SELECT g.user_id,g.hour_start,g.source,g.model,g.copies,g.devices,
+      ${values.map((c) => "h." + c)}
+    FROM observation_groups g CROSS JOIN ${table} h ON h.user_id=g.user_id
+      AND h.device_id=g.devices->>0 AND h.source=g.source AND h.model=g.model AND h.hour_start=g.hour_start
+    WHERE g.copies>1`;
+  const tied = (table: string) => `SELECT peer.* FROM json_each(w.devices) dev CROSS JOIN ${table} peer
+    ON peer.user_id=w.user_id AND peer.device_id=dev.value AND peer.source=w.source
+      AND peer.model=w.model AND peer.hour_start=w.hour_start
+    WHERE peer.total_tokens=w.total_tokens AND peer.updated_at=w.updated_at`;
+  return `observation_groups AS MATERIALIZED (
+    SELECT user_id,hour_start,source,model,${values.join(",")},count(*) AS copies,
+      json_group_array(device_id ORDER BY total_tokens DESC,updated_at DESC,
+        CASE WHEN ${relevantCostSql} THEN ${hasReport} END DESC,
+        CASE WHEN ${relevantCostSql} THEN cost_coverage IS NOT NULL END DESC,
+        device_id) AS devices
+    FROM base GROUP BY user_id,cluster,hour_start,source,model
+  ), winners AS (
+    SELECT user_id,hour_start,source,model,copies,devices,${values}
+    FROM observation_groups WHERE copies=1
+    UNION ALL ${winner("tokentracker_hourly")}
+    UNION ALL ${winner("hourly_archive")}
   ), picked AS (
-    SELECT *,least_report IS NOT greatest_report OR (least_report IS NOT NULL AND min_basis<>max_basis) AS cost_conflict
-    FROM ranked_cost WHERE place=1
-    UNION ALL SELECT *,NULL,NULL,NULL,NULL,0 FROM ranked_plain WHERE place=1
+    SELECT w.*,CASE WHEN copies=1 OR NOT ${relevantCostSql} THEN 0
+    WHEN NOT ${hasReport} THEN 0 ELSE (
+      WITH tied AS (
+        ${tied("tokentracker_hourly")} UNION ALL ${tied("hourly_archive")}
+      ), proofs AS (
+        SELECT ${evidenceFingerprint} AS fingerprint,json_array(${COST_TOKEN_FIELDS}) AS basis FROM tied
+      ) SELECT min(fingerprint) IS NOT max(fingerprint)
+          OR (min(fingerprint) IS NOT NULL AND min(basis)<>max(basis)) FROM proofs
+    ) END AS cost_conflict FROM winners w
   )`;
 }
 export function costGroupJson() {

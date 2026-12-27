@@ -1,6 +1,8 @@
 using System.Net.Http;
 using System.Security.Cryptography;
+#if WINDOWS
 using Microsoft.Web.WebView2.Core;
+#endif
 
 namespace TokenTrackerWin;
 
@@ -31,6 +33,7 @@ internal static class LocalAuth
         return client;
     }
 
+#if WINDOWS // The test project links this file without WebView2.
     /// <summary>Set the access cookie before navigating a WebView to the local server.</summary>
     public static void ApplyCookie(CoreWebView2 core, string baseUrl)
     {
@@ -40,4 +43,5 @@ internal static class LocalAuth
         cookie.SameSite = CoreWebView2CookieSameSiteKind.Lax;
         core.CookieManager.AddOrUpdateCookie(cookie);
     }
+#endif
 }

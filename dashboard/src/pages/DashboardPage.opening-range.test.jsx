@@ -1,19 +1,23 @@
 import React from "react";
 import { act, render, screen } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { invalidateAccountResponseCache, triggerLocalSync } from "../lib/api";
 import { DashboardPage } from "./DashboardPage.jsx";
 import { persistOverviewPeriod } from "../lib/overview-period-pref.js";
 
 const mockState = vi.hoisted(() => ({
   latestViewProps: null,
   navigate: null,
+  locationSearch: "",
   routeSeq: 0,
+  accountView: false,
+  refreshed: vi.fn(),
 }));
 
 vi.mock("../contexts/AccountViewContext.jsx", () => ({
   useAccountView: () => ({
-    accountView: false,
+    accountView: mockState.accountView,
     revision: 0,
     resolving: false,
     scopeSwitchable: false,
@@ -46,7 +50,7 @@ vi.mock("../hooks/use-account-devices", () => ({
   useAccountDevices: () => ({
     devices: [],
     accountSources: [],
-    refresh: vi.fn(async () => {}),
+    refresh: async () => mockState.refreshed("devices"),
     loading: false,
     revision: 0,
     localReady: true,
@@ -54,14 +58,14 @@ vi.mock("../hooks/use-account-devices", () => ({
 }));
 
 vi.mock("../hooks/use-usage-data", () => ({
-  useUsageData: () => ({
+  useUsageData: ({ includeSummary }) => ({
     daily: [],
     summary: null,
     rolling: null,
     source: "local",
     loading: false,
     error: null,
-    refresh: vi.fn(async () => {}),
+    refresh: async () => mockState.refreshed(includeSummary === false ? "daily" : "summary"),
   }),
 }));
 
@@ -69,7 +73,7 @@ vi.mock("../hooks/use-usage-model-breakdown", () => ({
   useUsageModelBreakdown: () => ({
     breakdown: { sources: [] },
     loading: false,
-    refresh: vi.fn(async () => {}),
+    refresh: async () => mockState.refreshed("models"),
   }),
 }));
 
@@ -77,7 +81,7 @@ vi.mock("../hooks/use-project-usage-summary", () => ({
   useProjectUsageSummary: () => ({
     entries: [],
     loading: false,
-    refresh: vi.fn(async () => {}),
+    refresh: async () => mockState.refreshed("projects"),
   }),
 }));
 
@@ -87,7 +91,7 @@ vi.mock("../hooks/use-trend-data", () => ({
     from: "2026-04-01",
     to: "2026-04-30",
     loading: false,
-    refresh: vi.fn(async () => {}),
+    refresh: async () => mockState.refreshed("trend"),
   }),
 }));
 
@@ -96,14 +100,14 @@ vi.mock("../hooks/use-activity-heatmap", () => ({
     daily: [],
     heatmap: { weeks: [], active_days: 0 },
     loading: false,
-    refresh: vi.fn(async () => {}),
+    refresh: async () => mockState.refreshed("heatmap"),
   }),
 }));
 
 vi.mock("../hooks/use-usage-limits", () => ({
   useUsageLimits: () => ({
     data: null,
-    refresh: vi.fn(async () => {}),
+    refresh: async () => mockState.refreshed("limits"),
   }),
 }));
 
@@ -169,6 +173,7 @@ vi.mock("../ui/dashboard/views/DashboardView.jsx", () => ({
 
 function RouterBridge() {
   mockState.navigate = useNavigate();
+  mockState.locationSearch = useLocation().search;
   return null;
 }
 
@@ -196,6 +201,7 @@ describe("DashboardPage opening range", () => {
     window.history.replaceState({}, "", "/");
     mockState.latestViewProps = null;
     mockState.navigate = null;
+    mockState.locationSearch = "";
   });
 
   afterEach(() => {
@@ -330,5 +336,134 @@ describe("DashboardPage opening range", () => {
       mockState.navigate("/");
     });
     expect(screen.getByTestId("dashboard-view")).toHaveAttribute("data-period", "total");
+  });
+
+  it("initializes from period query param over saved opening range", async () => {
+    persistOverviewPeriod("day");
+    await renderDashboard({}, [{ pathname: "/", search: "?period=week", key: "url-preset" }]);
+
+    expect(screen.getByTestId("dashboard-view")).toHaveAttribute("data-period", "week");
+    expect(mockState.locationSearch).toBe("?period=week");
+  });
+
+  it("initializes custom range from query params including optional times", async () => {
+    persistOverviewPeriod("day");
+    await renderDashboard({}, [{
+      pathname: "/",
+      search: "?period=custom&start=2026-04-01&end=2026-04-07&start_time=09:00&end_time=17:30",
+      key: "url-custom",
+    }]);
+
+    const view = screen.getByTestId("dashboard-view");
+    expect(view).toHaveAttribute("data-period", "custom");
+    expect(view).toHaveAttribute("data-custom-from", "2026-04-01");
+    expect(view).toHaveAttribute("data-custom-to", "2026-04-07");
+    expect(mockState.latestViewProps.customTimes).toEqual({ start: "09:00", end: "17:30" });
+  });
+
+  it("ignores period query param in publicMode and forces total in screenshot mode", async () => {
+    const publicRender = await renderDashboard(
+      { publicMode: true, publicToken: "share-token" },
+      [{ pathname: "/", search: "?period=day", key: "url-public" }],
+    );
+    expect(screen.getByTestId("dashboard-view")).toHaveAttribute("data-period", "month");
+    publicRender.unmount();
+
+    window.history.replaceState({}, "", "/?screenshot=1&period=day");
+    await renderDashboard({}, [{ pathname: "/", search: "?screenshot=1&period=day", key: "url-screenshot" }]);
+    expect(screen.getByTestId("dashboard-view")).toHaveAttribute("data-period", "total");
+  });
+
+  it("syncs preset and custom range changes to query params while preserving unrelated params", async () => {
+    await renderDashboard({}, [{ pathname: "/", search: "?app=1&from=menubar", key: "url-sync" }]);
+
+    act(() => {
+      mockState.latestViewProps.setSelectedPeriod("week");
+    });
+    expect(mockState.locationSearch).toBe("?app=1&from=menubar&period=week");
+
+    act(() => {
+      mockState.latestViewProps.onCustomRangeApply("2026-04-01", "2026-04-07", { start: "08:00", end: "12:00" });
+    });
+    expect(mockState.locationSearch).toBe(
+      "?app=1&from=menubar&period=custom&start=2026-04-01&end=2026-04-07&start_time=08%3A00&end_time=12%3A00",
+    );
+
+    act(() => {
+      mockState.latestViewProps.setSelectedPeriod("total");
+    });
+    expect(mockState.locationSearch).toBe("?app=1&from=menubar&period=total");
+
+    act(() => {
+      mockState.latestViewProps.setSelectedPeriod("custom");
+    });
+    expect(mockState.locationSearch).toBe(
+      "?app=1&from=menubar&period=custom&start=2026-04-01&end=2026-04-07&start_time=08%3A00&end_time=12%3A00",
+    );
+  });
+
+  it("leaves query params unchanged when custom-range picker opens and cancels without applying", async () => {
+    persistOverviewPeriod("day");
+    await renderDashboard({}, [{ pathname: "/", search: "?app=1", key: "url-cancel" }]);
+
+    act(() => {
+      mockState.latestViewProps.setSelectedPeriod("custom");
+    });
+    expect(mockState.locationSearch).toBe("?app=1");
+
+    act(() => {
+      mockState.latestViewProps.onCustomRangeOpenChange(false);
+    });
+    expect(mockState.locationSearch).toBe("?app=1");
+    expect(screen.getByTestId("dashboard-view")).toHaveAttribute("data-period", "day");
+  });
+});
+
+describe("DashboardPage account refresh", () => {
+  it("refreshes the six account reads together, not the local projects, limits or sync", async () => {
+    vi.useFakeTimers();
+    mockState.accountView = true;
+    vi.clearAllMocks();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    let page;
+    const expectOneAggregate = () => {
+      expect(mockState.refreshed.mock.calls.flat().sort()).toEqual([
+        "daily", "devices", "heatmap", "models", "summary", "trend",
+      ]);
+      expect(triggerLocalSync).not.toHaveBeenCalled();
+    };
+    try {
+      page = await renderDashboard({ auth: "fixture-account" });
+      await act(async () => { await vi.advanceTimersByTimeAsync(299_999); });
+      expect(mockState.refreshed).not.toHaveBeenCalled();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expectOneAggregate();
+      expect(invalidateAccountResponseCache).toHaveBeenCalledTimes(1);
+
+      mockState.refreshed.mockClear();
+      visibility.mockReturnValue("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
+      expect(mockState.refreshed).not.toHaveBeenCalled();
+      visibility.mockReturnValue("visible");
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        window.dispatchEvent(new Event("focus"));
+      });
+      expectOneAggregate();
+      expect(invalidateAccountResponseCache).toHaveBeenCalledTimes(2);
+
+      page.unmount();
+      page = null;
+      mockState.refreshed.mockClear();
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(mockState.refreshed).not.toHaveBeenCalled();
+    } finally {
+      page?.unmount();
+      visibility.mockRestore();
+      vi.useRealTimers();
+      mockState.accountView = false;
+    }
   });
 });

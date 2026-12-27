@@ -199,6 +199,16 @@ function __resetCloudAccountCacheForTests() {
 
 // Failure classes surfaced to local-api so it can tell an intentional local
 // view ("signed out", "cloud sync off") apart from a temporary cloud outage.
+// Node reports every connection failure as a bare "fetch failed" and keeps the
+// reason (DNS, refused proxy, TLS) on `cause`. Without it the reconnect notice
+// tells the user nothing they can act on (issue #1293).
+function describeFetchError(error) {
+  const message = error?.message || String(error || "");
+  const cause = error?.cause?.errors?.[0] || error?.cause;
+  const detail = cause?.message || cause?.code || "";
+  return detail && !message.includes(detail) ? `${message}: ${detail}` : message;
+}
+
 class AccountAuthError extends Error {
   constructor(code, message) {
     super(message || code);
@@ -270,7 +280,7 @@ async function performMint({ root, anonKey, refreshToken, fetchImpl, now, timeou
     const aborted = e && (e.name === "AbortError" || e.name === "TimeoutError");
     throw new AccountAuthError(
       aborted ? "auth_timeout" : "auth_network",
-      e?.message || "token refresh failed",
+      describeFetchError(e) || "token refresh failed",
     );
   } finally {
     if (timeoutId) {
@@ -526,13 +536,19 @@ async function fetchAccountUsage({
           fetchImpl, timeoutMs: getRemainingTimeout(),
         });
         if (generation === payloadGeneration && version === (payloadVersions.get(cacheKey) || 0) && cacheKey && data != null) {
-          payloadCacheSet(cacheKey, data, now, slug === "tokentracker-account-summary" ? SUMMARY_PAYLOAD_TTL_MS : PAYLOAD_TTL_MS);
+          const hasSummary = slug === "tokentracker-account-summary" ||
+            (slug === "tokentracker-account-daily" && ["1", "last_day"].includes(searchParams?.get("include_summary")));
+          payloadCacheSet(cacheKey, data, now, hasSummary ? SUMMARY_PAYLOAD_TTL_MS : PAYLOAD_TTL_MS);
         }
         return JSON.stringify(data);
       } catch (error) {
         if (error.status === 401 && sessionAtStart === sessionGeneration) {
           invalidateCloudAccountPayloadCache({ sessionChanged: true });
           error.invalidatedSessionGeneration = sessionGeneration;
+        } else if ((error.status === 402 || error.status === 403) && generation === payloadGeneration) {
+          // A plan denial revokes cached report access, not the login. Older
+          // in-flight results must not warm the cache again after the denial.
+          invalidateCloudAccountPayloadCache();
         }
         throw error;
       }
@@ -555,6 +571,7 @@ async function fetchAccountUsage({
 
 module.exports = {
   AccountAuthError,
+  describeFetchError,
   USAGE_TO_ACCOUNT_SLUG,
   PAYLOAD_TTL_MS,
   SUMMARY_PAYLOAD_TTL_MS,

@@ -3,6 +3,8 @@ import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as nativeBridge from "../../lib/native-bridge.js";
+import { LocaleProvider } from "../../ui/foundation/LocaleProvider.jsx";
 import { MenuBarSection } from "./MenuBarSection.jsx";
 
 const nativeSettingsMock = vi.hoisted(() => ({
@@ -32,9 +34,15 @@ vi.mock("../../lib/copy", () => ({
   copy: (key) => key,
 }));
 
-vi.mock("../../hooks/useLocale.js", () => ({
-  useLocale: () => ({ resolvedLocale: "en" }),
-}));
+function renderMenu() {
+  return render(
+    <MemoryRouter>
+      <LocaleProvider>
+        <MenuBarSection />
+      </LocaleProvider>
+    </MemoryRouter>,
+  );
+}
 
 describe("MenuBarSection limit-reset feedback", () => {
   beforeEach(() => {
@@ -43,11 +51,7 @@ describe("MenuBarSection limit-reset feedback", () => {
 
   it("shows independent toast and confetti settings", async () => {
     const user = userEvent.setup();
-    render(
-      <MemoryRouter>
-        <MenuBarSection />
-      </MemoryRouter>,
-    );
+    renderMenu();
 
     const toastSwitch = screen.getByRole("switch", {
       name: "settings.menubar.toastOnReset",
@@ -70,11 +74,7 @@ describe("MenuBarSection limit-reset feedback", () => {
 
   it("toggles automatic updates independently of manual checks", async () => {
     const user = userEvent.setup();
-    render(
-      <MemoryRouter>
-        <MenuBarSection />
-      </MemoryRouter>,
-    );
+    renderMenu();
 
     const autoUpdateSwitch = screen.getByRole("switch", {
       name: "settings.menubar.autoUpdate",
@@ -94,11 +94,7 @@ describe("MenuBarSection limit-reset feedback", () => {
 
   it("toggles silent start from the panel", async () => {
     const user = userEvent.setup();
-    render(
-      <MemoryRouter>
-        <MenuBarSection />
-      </MemoryRouter>,
-    );
+    renderMenu();
 
     const silentSwitch = screen.getByRole("switch", {
       name: "settings.menubar.silentStart",
@@ -116,11 +112,7 @@ describe("MenuBarSection limit-reset feedback", () => {
     const original = nativeSettingsMock.settings;
     nativeSettingsMock.settings = { ...original, launchSilentlySupported: false };
     try {
-      render(
-        <MemoryRouter>
-          <MenuBarSection />
-        </MemoryRouter>,
-      );
+      renderMenu();
 
       expect(
         screen.queryByRole("switch", { name: "settings.menubar.silentStart" }),
@@ -138,11 +130,7 @@ describe("MenuBarSection limit-reset feedback", () => {
     const original = nativeSettingsMock.settings;
     nativeSettingsMock.settings = { ...original, updatesSupported: false };
     try {
-      render(
-        <MemoryRouter>
-          <MenuBarSection />
-        </MemoryRouter>,
-      );
+      renderMenu();
 
       expect(
         screen.queryByRole("switch", { name: "settings.menubar.autoUpdate" }),
@@ -154,6 +142,34 @@ describe("MenuBarSection limit-reset feedback", () => {
         screen.getByRole("button", { name: /settings\.menubar\.recentUpdates/ }),
       ).toBeInTheDocument();
     } finally {
+      nativeSettingsMock.settings = original;
+    }
+  });
+});
+
+describe("MenuBarSection Windows close behavior", () => {
+  it.each([
+    [true, true, true],
+    [true, undefined, false],
+    [false, true, false],
+  ])("requires Windows (%s) and native capability (%s)", async (windows, supported, visible) => {
+    const original = nativeSettingsMock.settings;
+    const platform = vi.spyOn(nativeBridge, "isNativeWindowsApp").mockReturnValue(windows);
+    nativeSettingsMock.settings = { ...original, quitOnClose: false, quitOnCloseSupported: supported };
+    nativeSettingsMock.setSetting.mockClear();
+    try {
+      const user = userEvent.setup();
+      renderMenu();
+      const toggle = screen.queryByRole("switch", { name: "settings.menubar.quitOnClose" });
+      if (!visible) {
+        expect(toggle).not.toBeInTheDocument();
+        return;
+      }
+      expect(toggle).toHaveAttribute("aria-checked", "false");
+      await act(async () => { await user.click(toggle); });
+      expect(nativeSettingsMock.setSetting).toHaveBeenCalledWith("quitOnClose", true);
+    } finally {
+      platform.mockRestore();
       nativeSettingsMock.settings = original;
     }
   });

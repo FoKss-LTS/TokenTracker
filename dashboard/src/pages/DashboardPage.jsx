@@ -1,12 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useLocation, useNavigationType } from "react-router-dom";
+import { useLocation, useNavigationType, useSearchParams } from "react-router-dom";
 import { useAccountView } from "../contexts/AccountViewContext.jsx";
 import { useActivityHeatmap } from "../hooks/use-activity-heatmap";
+import { yearTrendRows } from "../lib/trend-stats";
 import { useDashboardCardOrder } from "../hooks/use-dashboard-card-order.js";
 import { useProjectUsageSummary } from "../hooks/use-project-usage-summary";
 import { useTrendData } from "../hooks/use-trend-data";
 import { useUsageData } from "../hooks/use-usage-data";
 import { useUsageLimits } from "../hooks/use-usage-limits";
+import { useLimitsDisplayPrefs } from "../hooks/use-limits-display-prefs.js";
 import { useUsageModelBreakdown } from "../hooks/use-usage-model-breakdown";
 import { buildProfileOptions, mergeKnownProfiles, profileSourceIds } from "../lib/profile-filter.js";
 import {
@@ -24,6 +26,8 @@ import { getRangeForPeriod } from "../lib/date-range";
 import {
   DEFAULT_OVERVIEW_PERIOD,
   OVERVIEW_PERIODS,
+  applyOverviewRangeToSearchParams,
+  parseOverviewRangeFromSearch,
   readOverviewPeriod,
   resolveDashboardOpeningPeriods,
 } from "../lib/overview-period-pref.js";
@@ -36,6 +40,7 @@ import { formatSummaryCost } from "../lib/summary-cost";
 import { shouldShowInstallCard } from "../lib/install-status";
 import { getMockNow, isMockEnabled } from "../lib/mock-data";
 import { publishUsageLimitsPreloadState } from "../lib/dashboard-preload.js";
+import { startAccountUsageAutoRefresh } from "../lib/account-usage-auto-refresh";
 import { startLocalUsageAutoRefresh } from "../lib/local-usage-auto-refresh";
 import { buildDailyBreakdownRange, selectDailyBreakdownRows } from "../lib/daily-breakdown";
 import { buildFleetData, buildTopModels, resolveDisplayTokens } from "../lib/model-breakdown";
@@ -68,7 +73,11 @@ import {
   unifiedDeviceFilterValue,
 } from "../lib/unified-device-filter.js";
 import { CLOUD_USAGE_SYNCED_EVENT, getCurrentDeviceId } from "../lib/cloud-sync-prefs";
-import { recordCloudPromptIntent } from "../lib/cloud-prompt-policy.js";
+import {
+  cloudContextualPromptDecision,
+  recordCloudPromptIntent,
+} from "../lib/cloud-prompt-policy.js";
+import { useCloudPromptState } from "../components/cloud/CloudContextualPrompt.jsx";
 import { ShareModal } from "../ui/share/ShareModal";
 import { useShareCardData } from "../ui/share/use-share-card-data";
 import { runSingleFlight } from "../lib/single-flight";
@@ -86,6 +95,7 @@ const DETAILS_PAGED_PERIODS = new Set(["day", "total", "custom"]);
 // Default Overview card order — each column is dragged/persisted independently.
 const LEFT_CARD_ORDER_DEFAULTS = [
   "statsPanel",
+  "annualReview",
   "installCopy",
   "activityHeatmap",
   "deviceUsage",
@@ -371,13 +381,20 @@ export function DashboardPage({
   const mockNow = useMemo(() => getMockNow(), []);
   const cacheKey = publicMode ? null : auth?.userId || auth?.email || "default";
   const location = useLocation();
+  const [, setSearchParams] = useSearchParams();
   const navigationType = useNavigationType();
+  const [urlRange] = useState(() => (publicMode ? null : parseOverviewRangeFromSearch(location.search)));
   const [trendReturn] = useState(() => navigationType === "POP" && trendReturnEntry?.key === location.key ? trendReturnEntry : null);
-  const [initialPeriods] = useState(() => resolveDashboardOpeningPeriods({ publicMode, trendReturn }));
+  const [initialPeriods] = useState(() => resolveDashboardOpeningPeriods({ publicMode, trendReturn, search: location.search }));
+  const initialCustomRange = urlRange?.period === "custom"
+    ? urlRange
+    : !urlRange && trendReturn?.period === "custom"
+      ? trendReturn
+      : null;
   const [selectedPeriod, setSelectedPeriod] = useState(initialPeriods.selectedPeriod);
-  const [customFrom, setCustomFrom] = useState(trendReturn?.from ?? null);
-  const [customTo, setCustomTo] = useState(trendReturn?.to ?? null);
-  const [customTimes, setCustomTimes] = useState(trendReturn?.times ?? null);
+  const [customFrom, setCustomFrom] = useState(initialCustomRange?.from ?? null);
+  const [customTo, setCustomTo] = useState(initialCustomRange?.to ?? null);
+  const [customTimes, setCustomTimes] = useState(initialCustomRange?.times ?? null);
   const [customRangeOpen, setCustomRangeOpen] = useState(false);
   const period = screenshotMode ? "total" : selectedPeriod;
   const range = useMemo(() => {
@@ -542,6 +559,7 @@ export function DashboardPage({
     source: usageSource,
     loading: usageLoading,
     error: usageError,
+    errorCode: usageErrorCode,
     refresh: refreshUsage,
   } = useUsageData({
     timeWindow,
@@ -565,6 +583,8 @@ export function DashboardPage({
   const {
     daily: dailyBreakdownDaily,
     loading: dailyBreakdownLoading,
+    error: dailyBreakdownError,
+    errorCode: dailyBreakdownErrorCode,
     refresh: refreshDailyBreakdown,
   } = useUsageData({
     timeWindow,
@@ -729,6 +749,9 @@ export function DashboardPage({
     profile: selectedProfile,
   });
 
+  const trendYearRows = useMemo(() => yearTrendRows(heatmap, heatmapDaily), [heatmap, heatmapDaily]);
+
+  useLimitsDisplayPrefs();
   const {
     data: usageLimits,
     refresh: refreshUsageLimits,
@@ -957,6 +980,11 @@ export function DashboardPage({
   }, [signedIn, mockEnabled, heatmap?.active_days, heatmap?.weeks, heatmapDaily]);
 
   const [prevPeriod, setPrevPeriod] = useState(initialPeriods.prevPeriod);
+  const syncPeriodSearchParams = useCallback((nextRange) => {
+    if (publicMode || screenshotMode) return;
+    setSearchParams((prev) => applyOverviewRangeToSearchParams(prev, nextRange), { replace: true });
+  }, [publicMode, screenshotMode, setSearchParams]);
+
   const handlePeriodChange = useCallback((p) => {
     if (accountView && !publicMode) recordCloudPromptIntent(auth?.userId, "history");
     if (p === "custom") {
@@ -966,13 +994,17 @@ export function DashboardPage({
         if (customFrom && customTo) return "custom";
         return cur;
       });
+      if (customFrom && customTo) {
+        syncPeriodSearchParams({ period: "custom", from: customFrom, to: customTo, times: customTimes });
+      }
       setCustomRangeOpen(true);
     } else {
       setSelectedPeriod(p);
       setPrevPeriod(p);
       setCustomRangeOpen(false);
+      syncPeriodSearchParams({ period: p });
     }
-  }, [customFrom, customTo, accountView, publicMode, auth?.userId]);
+  }, [customFrom, customTo, customTimes, accountView, publicMode, auth?.userId, syncPeriodSearchParams]);
 
   const handleCustomRangeApply = useCallback((fromDate, toDate, times = null) => {
     if (accountView && !publicMode) recordCloudPromptIntent(auth?.userId, "history");
@@ -981,15 +1013,19 @@ export function DashboardPage({
     setCustomTo(toDate);
     setSelectedPeriod("custom");
     setCustomRangeOpen(false);
-  }, [accountView, publicMode, auth?.userId]);
+    if (fromDate && toDate) {
+      syncPeriodSearchParams({ period: "custom", from: fromDate, to: toDate, times });
+    }
+  }, [accountView, publicMode, auth?.userId, syncPeriodSearchParams]);
 
   const handleCustomRangeOpenChange = useCallback((open) => {
     setCustomRangeOpen(open);
     // If popover closed without applying and no custom dates exist, revert
     if (!open && selectedPeriod === "custom" && (!customFrom || !customTo)) {
       setSelectedPeriod(prevPeriod);
+      syncPeriodSearchParams({ period: prevPeriod });
     }
-  }, [selectedPeriod, customFrom, customTo, prevPeriod]);
+  }, [selectedPeriod, customFrom, customTo, prevPeriod, syncPeriodSearchParams]);
 
   // Refreshes can originate from the manual button, a visibility event, and
   // the local queue watcher at nearly the same time.  Keep one in-flight
@@ -1036,9 +1072,9 @@ export function DashboardPage({
         refreshHeatmap(),
         refreshTrend(),
         refreshModelBreakdown(),
-        refreshProjectUsage(),
         refreshDailyBreakdown(),
-        ...(!accountView ? [refreshAccountDevices()] : []),
+        refreshAccountDevices(),
+        ...(!accountView ? [refreshProjectUsage()] : []),
       ]);
     });
   }, [
@@ -1057,11 +1093,15 @@ export function DashboardPage({
   const refreshAll = useCallback(async () => {
     return runSingleFlight(refreshAllFlightRef, refreshContextKey, async () => {
       await refreshDashboardAggregates({
-        refreshUsageStats,
+        // Projects are private to this device: keep the manual refresh, but
+        // don't read local projects when polling for other devices' usage.
+        refreshUsageStats: accountView
+          ? () => Promise.all([refreshUsageStats(), refreshProjectUsage()])
+          : refreshUsageStats,
         refreshUsageLimits,
       });
     });
-  }, [refreshContextKey, refreshUsageLimits, refreshUsageStats]);
+  }, [accountView, refreshContextKey, refreshProjectUsage, refreshUsageLimits, refreshUsageStats]);
 
   // Hold the latest aggregate refresher in a ref so the mount / auto-refresh
   // effects below can call it WITHOUT listing it as a dependency.
@@ -1122,6 +1162,18 @@ export function DashboardPage({
     });
     return () => autoRefresh.stop();
   }, [isLocalMode, mockEnabled, accountView]);
+
+  // Local hosts can render without credentials; only poll an actual account.
+  const accountRefreshEnabled = Boolean(
+    accountAccessToken && authTokenReady && !accountViewResolving && !mockEnabled && !screenshotMode,
+  );
+  useEffect(() => {
+    if (!accountRefreshEnabled) return undefined;
+    return startAccountUsageAutoRefresh(
+      () => refreshUsageStatsRef.current(),
+      (error) => console.warn("[DashboardPage] Automatic account refresh failed:", error),
+    );
+  }, [accountRefreshEnabled, refreshContextKey]);
 
   const handleUsageRefresh = useCallback(async () => {
     setManualSyncLoading(true);
@@ -1447,16 +1499,63 @@ export function DashboardPage({
     onMainContentVisible?.();
   }, [onMainContentVisible, showAuthGate, showExpiredGate, usageLoadingState]);
 
+  const overviewPromptState = useCloudPromptState(auth?.userId);
+  const overviewNoticeScene = accountView && !publicMode
+    ? cloudContextualPromptDecision({
+        ...overviewPromptState,
+        userId: auth?.userId,
+        scene: overviewPromptState.intent,
+        intentional: Boolean(overviewPromptState.intent),
+        overview: true,
+      })?.scene
+    : null;
+  const overviewNoticeAlreadyRendered = overviewNoticeScene === "sync_expired" || overviewNoticeScene === "sync_free";
+  const effectiveCloudErrorCode = usageErrorCode || dailyBreakdownErrorCode;
+  const isCloudAccessDenied = Boolean(accountView && !publicMode && (
+    effectiveCloudErrorCode === "cloud_read_only_expired" || effectiveCloudErrorCode === "cloud_membership_required"
+  ));
+  const isExpiredCloudError = effectiveCloudErrorCode === "cloud_read_only_expired";
+  const showCloudAccessDenied = Boolean(isCloudAccessDenied && (!overviewNoticeAlreadyRendered || accountScopeSwitchable));
+  const showSyncWarnings = Boolean(isLocalMode && !publicMode && !accountView && !mockEnabled && syncWarnings.length);
+
   return (
     <>
     <DashboardView
-      cloudNotice={isLocalMode && !publicMode && !accountView && !mockEnabled && syncWarnings.length ? (
+      cloudNotice={(showCloudAccessDenied || showSyncWarnings) ? (
         <>
           {cloudNotice}
-          <div role="status" className="mb-3 text-sm text-amber-700 dark:text-amber-300">
-            {syncWarnings.includes("qoder_unreadable") && <p>{copy("dashboard.sync.qoder_unreadable")}</p>}
-            {syncWarnings.includes("cursor_export_failed") && <p>{copy("dashboard.sync.cursor_export_failed")}</p>}
-          </div>
+          {showCloudAccessDenied && (
+            <div role="status" className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300/60 bg-amber-50/80 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/40 dark:bg-amber-950/40 dark:text-amber-100">
+              {!overviewNoticeAlreadyRendered && (
+                <div>
+                  <span className="font-medium">
+                    {copy(isExpiredCloudError ? "cloud.notice.expired.title" : "cloud.notice.free.title")}
+                  </span>
+                  <span className="ml-2 text-amber-800/90 dark:text-amber-200/90">
+                    {copy(isExpiredCloudError ? "cloud.notice.expired.body" : "cloud.notice.free.body")}
+                  </span>
+                </div>
+              )}
+              {accountScopeSwitchable && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountScopeOverride("local");
+                    setSelectedDevice(null);
+                  }}
+                  className="cursor-pointer rounded-md border border-amber-400/70 bg-white px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100 dark:border-amber-400/50 dark:bg-amber-900/50 dark:text-amber-50 dark:hover:bg-amber-900"
+                >
+                  {copy("cloud.prompt.local")}
+                </button>
+              )}
+            </div>
+          )}
+          {showSyncWarnings && (
+            <div role="status" className="mb-3 text-sm text-amber-700 dark:text-amber-300">
+              {syncWarnings.includes("qoder_unreadable") && <p>{copy("dashboard.sync.qoder_unreadable")}</p>}
+              {syncWarnings.includes("cursor_export_failed") && <p>{copy("dashboard.sync.cursor_export_failed")}</p>}
+            </div>
+          )}
         </>
       ) : cloudNotice}
       copy={copy}
@@ -1493,6 +1592,7 @@ export function DashboardPage({
       trendFromForDisplay={trendFromForDisplay}
       trendToForDisplay={trendToForDisplay}
       trendZoomConfig={trendZoomConfig}
+      trendYearRows={trendYearRows}
       onSessionDrilldown={canDrillIntoSessions ? rememberTrendLocation : null}
       usageFrom={from}
       usageTo={to}
@@ -1510,11 +1610,11 @@ export function DashboardPage({
       onCustomRangeOpenChange={handleCustomRangeOpenChange}
       metricsRows={metricsRows}
       summaryLabel={summaryLabel}
-      summaryValue={summaryValue}
+      summaryValue={!hasSummary && usageError ? "—" : summaryValue}
       hasSummary={hasSummary}
       summaryLoading={usageLoading}
       providersLoading={modelBreakdownLoading}
-      summaryFullValue={displayTotalTokens}
+      summaryFullValue={hasSummary ? displayTotalTokens : undefined}
       onToggleSummaryFormat={toggleSummaryFormat}
       summaryTotalTokensRaw={toFiniteNumber(summaryTotalTokens) || 0}
       summaryCostValue={summaryCostValue}
@@ -1533,7 +1633,7 @@ export function DashboardPage({
       usageLoadingState={usageLoadingState}
       announceUsageLoading={manualSyncLoading}
       initialDashboardLoading={initialDashboardLoading}
-      usageError={usageError}
+      usageError={dailyBreakdownError || usageError}
       rangeLabel={rangeLabel}
       timeZoneRangeLabel={timeZoneRangeLabel}
       usageSourceLabel={usageSourceLabel}
