@@ -233,12 +233,18 @@ test("a signed-out dashboard refresh is answered locally without contacting the 
     let calls = 0;
     globalThis.fetch = async () => { calls += 1; return new Response("{}", { status: 200 }); };
     const handler = createLocalApiHandler({ queuePath: path.join(home, ".tokentracker", "tracker", "queue.jsonl") });
-    const res = createResponse();
+    const refresh = async (token) => {
+      const res = createResponse();
+      // Signed out, the SDK sends the public anon key as its bearer token and no body.
+      const headers = { authorization: `Bearer ${token}`, "content-length": "0", "x-tokentracker-instance": "https://relay.example.test" };
+      assert.equal(await handler(createRequest({ method: "POST", headers }), res, new URL("http://localhost/api/auth/refresh")), true);
+      return res.statusCode;
+    };
 
-    assert.equal(await handler(createRequest({ headers: {} }), res, new URL("http://localhost/api/auth/refresh")), true);
-
-    assert.equal(res.statusCode, 401);
+    assert.equal(await refresh(publicAnonFor("relay")), 401);
     assert.equal(calls, 0);
+    await refresh("user-token");
+    assert.equal(calls, 1, "a user token still reaches the backend");
   });
 });
 

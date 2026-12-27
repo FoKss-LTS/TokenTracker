@@ -2969,9 +2969,11 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         const relayCsrfToken = getRelayCookieValue(csrfRelayCookieName);
         const relayRefreshToken = getRelayCookieValue("insforge_refresh_token", { decode: true });
         // Without any stored session the backend can only answer 401, so a
-        // signed-out dashboard does not contact it on every open.
+        // signed-out dashboard does not contact it on every open. Signed out, the
+        // SDK sends the public anon key as its bearer token.
         if (
-          p === "/api/auth/refresh" && !url.search && relayCookies.size === 0 && !req.headers.authorization
+          p === "/api/auth/refresh" && !url.search && relayCookies.size === 0
+          && (!req.headers.authorization || req.headers.authorization === `Bearer ${runtime.anonKey}`)
           && !Number(req.headers["content-length"]) && !req.headers["transfer-encoding"]
         ) {
           json(res, { error: "AUTH_UNAUTHORIZED", message: "Not signed in" }, 401);
