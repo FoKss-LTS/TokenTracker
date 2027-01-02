@@ -50,10 +50,10 @@ function buildNotifyCommand(notifyPath, source, { platform = process.platform, e
         return `${toForwardSlashPath(execPath)} ${script} --source=${source}`;
       }
       // Bundled Node often lives under a user or Program Files path with spaces
-      // and is not on PATH. Wrap the real executable in powershell.exe (unquoted,
-      // on Windows PATH) so PowerShell, cmd, and bash can all launch it without `&`.
+      // and is not on PATH. Wrap the real executable in pwsh (PowerShell 7+,
+      // unquoted) so PowerShell, cmd, and bash can all launch it without `&`.
       const inner = `& ${powershellLiteral(toForwardSlashPath(execPath))} ${powershellLiteral(toForwardSlashPath(notifyPath))} --source=${source}`;
-      return `powershell.exe -NoProfile -Command "${inner}"`;
+      return `pwsh -NoProfile -Command "${inner}"`;
     }
     return `& ${powershellLiteral(execPath)} ${powershellLiteral(notifyPath)} --source=${source}`;
   }
@@ -67,7 +67,7 @@ function notifyIdentity(command) {
   const args = tokenizeCommand(command).map(decodeCommandToken);
   if (args[0] === "&") args.shift();
   if (args[0] === "/usr/bin/env" && args[1] === "node") args.shift();
-  if (/(?:^|[\\/])powershell(?:\.exe)?$/i.test(args[0] || "")) {
+  if (/(?:^|[\\/])(?:pwsh|powershell)(?:\.exe)?$/i.test(args[0] || "")) {
     const commandIdx = args.findIndex((arg, index) => index > 0 && /^-[Cc]ommand$/.test(arg));
     if (commandIdx < 0 || commandIdx + 1 >= args.length) return null;
     // Anything after -Command is an extra user action; do not treat this as our hook.

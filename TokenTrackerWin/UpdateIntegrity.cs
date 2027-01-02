@@ -12,7 +12,7 @@ namespace TokenTrackerWin;
 /// The release workflow publishes a coreutils-style <c>SHA256SUMS</c> asset next to
 /// the platform binaries, so the updater can prove the installer it is about to run
 /// is byte-for-byte the one CI built. Deliberately free of HTTP, UI and Windows-only
-/// APIs so <c>TokenTrackerWin.Tests</c> (net8.0) can exercise the parse/compare rules
+/// APIs so <c>TokenTrackerWin.Tests</c> (net11.0) can exercise the parse/compare rules
 /// directly — <see cref="UpdateChecker"/> itself needs WinForms and cannot be tested.
 /// </summary>
 internal static class UpdateIntegrity

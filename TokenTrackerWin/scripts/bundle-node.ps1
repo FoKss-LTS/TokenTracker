@@ -4,22 +4,17 @@
 # Downloads the pinned Node.js win-x64 binary and bundles the tokentracker CLI
 # source + built dashboard into EmbeddedServer/, so the .exe is self-contained.
 #
-#   powershell -ExecutionPolicy Bypass -File scripts\bundle-node.ps1
+#   pwsh -ExecutionPolicy Bypass -File scripts\bundle-node.ps1
 #   ... -Clean       # wipe EmbeddedServer\ and exit
 #
 # Build the dashboard first, WITH the floating-pet entry (off by default so the
 # macOS/web builds stay byte-identical):
 #   $env:TOKENTRACKER_BUILD_PET = "1"; npm run dashboard:build   (from the repo root)
 # ──────────────────────────────────────────────
+#Requires -Version 7.0
 param([switch]$Clean)
 
 $ErrorActionPreference = 'Stop'
-
-# Guard against a parent PowerShell 7 session leaking its PSModulePath through cmd.exe
-# into Windows PowerShell 5.1, which shadows built-in modules such as Get-FileHash.
-if ($PSVersionTable.PSEdition -eq 'Desktop') {
-    $env:PSModulePath = "$PSHOME\Modules;$env:PSModulePath"
-}
 
 # Keep this pinned version in sync with TokenTrackerBar/scripts/bundle-node.sh.
 $ExpectedNodeVersion = '22.22.2'

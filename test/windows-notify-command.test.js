@@ -45,7 +45,7 @@ test("Windows PowerShell actually launches notify with a space, apostrophe and d
   await fs.writeFile(script, "process.stdout.write(JSON.stringify(process.argv.slice(2)))");
   for (const source of ["claude", "codebuddy", "workbuddy", "gemini"]) {
     const command = buildHookCommand(script, source);
-    const output = cp.execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], { encoding: "utf8", windowsHide: true });
+    const output = cp.execFileSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", command], { encoding: "utf8", windowsHide: true });
     assert.deepEqual(JSON.parse(output), [`--source=${source}`]);
   }
 });
@@ -57,9 +57,9 @@ test("Windows notify commands use a cross-shell form when paths have no shell me
   const options = { platform: "win32", execPath: "E:\\Token Tracker\\node.exe" };
   const command = buildHookCommand(notify, "claude", options);
   // execPath has a space and may not be on PATH (bundled desktop Node). Wrap
-  // the real executable in unquoted powershell.exe so bash/cmd/PowerShell can
-  // all launch it without a leading `&`.
-  assert.equal(command, `powershell.exe -NoProfile -Command "& 'E:/Token Tracker/node.exe' 'C:/Program Files/TokenTracker/notify.cjs' --source=claude"`);
+  // the real executable in unquoted pwsh (PowerShell 7+) so bash/cmd/PowerShell
+  // can all launch it without a leading `&`.
+  assert.equal(command, `pwsh -NoProfile -Command "& 'E:/Token Tracker/node.exe' 'C:/Program Files/TokenTracker/notify.cjs' --source=claude"`);
   const safeExec = buildHookCommand(notify, "claude", { platform: "win32", execPath: "C:\\nodejs\\node.exe" });
   assert.equal(safeExec, 'C:/nodejs/node.exe "C:/Program Files/TokenTracker/notify.cjs" --source=claude');
   assert.equal(buildGeminiHookCommand(notify, options), command.replace("--source=claude", "--source=gemini"));
@@ -86,7 +86,7 @@ test("Windows notify commands keep a spaced bundled Node executable instead of P
   const command = buildHookCommand(notify, "claude", { platform: "win32", execPath: embedded });
   assert.equal(
     command,
-    `powershell.exe -NoProfile -Command "& 'C:/Users/Jane Doe/AppData/Local/Programs/TokenTracker/EmbeddedServer/node.exe' 'C:/Users/Jane Doe/.tokentracker/bin/notify.cjs' --source=claude"`,
+    `pwsh -NoProfile -Command "& 'C:/Users/Jane Doe/AppData/Local/Programs/TokenTracker/EmbeddedServer/node.exe' 'C:/Users/Jane Doe/.tokentracker/bin/notify.cjs' --source=claude"`,
   );
   assert.equal(command.startsWith("& '"), false);
   assert.match(command, /EmbeddedServer\/node\.exe/);
@@ -101,7 +101,7 @@ test("Windows notify commands treat 8.3 short-name tildes as portable", () => {
   const command = buildHookCommand(notify, "claude", { platform: "win32", execPath: embedded });
   assert.equal(
     command,
-    `powershell.exe -NoProfile -Command "& 'C:/Users/RUNNER~1/AppData/Local/Temp/tt Jane Doe hook/EmbeddedServer/node.exe' 'C:/Users/RUNNER~1/AppData/Local/Temp/tt Jane Doe hook/notify.cjs' --source=claude"`,
+    `pwsh -NoProfile -Command "& 'C:/Users/RUNNER~1/AppData/Local/Temp/tt Jane Doe hook/EmbeddedServer/node.exe' 'C:/Users/RUNNER~1/AppData/Local/Temp/tt Jane Doe hook/notify.cjs' --source=claude"`,
   );
   const safeExec = buildHookCommand(notify, "claude", {
     platform: "win32",
@@ -119,6 +119,10 @@ test("Windows hook repair does not treat a notify command with trailing actions 
   const command = buildHookCommand(notify, "claude", options);
   const withExtra = `${command} && echo KEEP_THIS`;
   assert.ok(notifyIdentity(command));
+  assert.equal(
+    notifyIdentity(`powershell.exe -NoProfile -Command "& 'E:/Token Tracker/node.exe' 'C:/Program Files/TokenTracker/notify.cjs' --source=claude"`),
+    notifyIdentity(command),
+  );
   assert.equal(notifyIdentity(withExtra), null);
 
   const settingsPath = path.join(dir, "settings.json");
@@ -147,16 +151,17 @@ test("Windows hooks launch a spaced bundled Node when node is not on PATH", { sk
   const script = path.join(dir, "notify.cjs");
   await fs.writeFile(script, "process.stdout.write(JSON.stringify(process.argv.slice(2)))");
   const command = buildHookCommand(script, "claude", { platform: "win32", execPath: bundled });
-  assert.match(command, /^powershell\.exe -NoProfile -Command "/);
+  assert.match(command, /^pwsh -NoProfile -Command "/);
   const root = process.env.SystemRoot || "C:\\Windows";
   const system32 = path.join(root, "System32");
-  const powershellHome = path.join(system32, "WindowsPowerShell", "v1.0");
+  const pwshExe = cp.execFileSync("where", ["pwsh"], { encoding: "utf8" }).split(/\r?\n/)[0].trim();
+  const pwshHome = path.dirname(pwshExe);
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
     if (key.toLowerCase() === "path") delete env[key];
   }
-  env.PATH = `${powershellHome}${path.delimiter}${system32}`;
-  const output = cp.execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], {
+  env.PATH = `${pwshHome}${path.delimiter}${system32}`;
+  const output = cp.execFileSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", command], {
     encoding: "utf8",
     windowsHide: true,
     env,

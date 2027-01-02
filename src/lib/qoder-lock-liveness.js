@@ -64,7 +64,7 @@ function readWindowsStarttime(pid) {
   const id = Number(pid);
   if (!Number.isInteger(id) || id <= 0) return "";
   try {
-    const text = execFileSync("powershell.exe", [
+    const text = execFileSync("pwsh", [
       "-NoProfile",
       "-NonInteractive",
       "-Command",

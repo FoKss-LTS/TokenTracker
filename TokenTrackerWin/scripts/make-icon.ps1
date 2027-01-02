@@ -1,4 +1,4 @@
-# ──────────────────────────────────────────────
+﻿# ──────────────────────────────────────────────
 # make-icon.ps1
 # Generates assets/trayicon.ico — the official TokenTracker app mark: a black
 # rounded square with the white lightning bolt, rendered from the real
@@ -6,8 +6,9 @@
 # Used as the Windows app icon (exe + window/taskbar). The tray uses the
 # separate Clawd mascot icons (see make-tray-mascot.ps1).
 #
-#   powershell -ExecutionPolicy Bypass -File scripts\make-icon.ps1
+#   pwsh -ExecutionPolicy Bypass -File scripts\make-icon.ps1
 # ──────────────────────────────────────────────
+#Requires -Version 7.0
 Add-Type -AssemblyName System.Drawing
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path

@@ -83,7 +83,7 @@ Créneaux d'une demi-heure en UTC (`toUtcHalfHourStart()` dans `rollout.js`). Le
 | `dashboard/edge-patches/` | Fonctions edge InsForge du cloud (classement, compte, facturation) |
 | `cloudflare/worker/`, `cloudflare/migrations/` | Worker Cloudflare (`api.tokentracker.cc` : auth, facturation, agrégats horaires) et migrations SQL |
 | `TokenTrackerBar/` | App macOS Swift (XcodeGen) : `Services/` (contrôleurs), `Views/` (SwiftUI), `TokenTrackerWidget/` (WidgetKit) |
-| `TokenTrackerWin/` | App Windows .NET 8 (WinForms + WPF + WebView2) |
+| `TokenTrackerWin/` | App Windows .NET 11 (WinForms + WPF + WebView2) |
 | `TokenTrackerLinux/` | App Linux Tauri (`src-tauri/`, Rust) |
 | `test/` | Tests Node (`node --test`), dont les tests d'architecture et de parité des prix |
 | `scripts/` | Validations, synchronisation des versions, outils d'exploitation |
