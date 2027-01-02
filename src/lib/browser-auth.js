@@ -225,7 +225,7 @@ function resolveBrowserLaunchCommand(
   if (platform === "win32") {
     const escapedUrl = String(url).replace(/'/g, "''");
     return {
-      command: "powershell.exe",
+      command: "pwsh",
       args: [
         "-NoProfile",
         "-NonInteractive",

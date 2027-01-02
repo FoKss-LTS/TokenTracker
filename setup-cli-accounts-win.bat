@@ -66,8 +66,8 @@ where node >nul 2>&1
 if errorlevel 1 echo ERROR: node not found on PATH. Install Node.js 20+ and try again. & goto :fail
 where npm >nul 2>&1
 if errorlevel 1 echo ERROR: npm not found on PATH. Install Node.js 20+ and try again. & goto :fail
-where powershell >nul 2>&1
-if errorlevel 1 echo ERROR: powershell not found on PATH. & goto :fail
+where pwsh >nul 2>&1
+if errorlevel 1 echo ERROR: pwsh (PowerShell 7+) not found on PATH. Install PowerShell 7+ and try again. & goto :fail
 
 set "HAS_WINGET=0"
 where winget >nul 2>&1
@@ -166,7 +166,7 @@ exit /b 0
 call gcloud config set project "%GCP_PROJECT%"
 set "TT_ENV_NAME=GOOGLE_CLOUD_PROJECT"
 set "TT_ENV_VAL=%GCP_PROJECT%"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "[Environment]::SetEnvironmentVariable($env:TT_ENV_NAME, $env:TT_ENV_VAL, 'User')"
+pwsh -NoProfile -ExecutionPolicy Bypass -Command "[Environment]::SetEnvironmentVariable($env:TT_ENV_NAME, $env:TT_ENV_VAL, 'User')"
 echo Saved GOOGLE_CLOUD_PROJECT to your Windows User environment.
 exit /b 0
 
@@ -220,7 +220,7 @@ exit /b 0
 
 :save_secret_env
 set "TT_ENV_NAME=%~1"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$s = Read-Host -Prompt ('Enter ' + $env:TT_ENV_NAME + ' (leave blank to skip)') -AsSecureString; if ($s.Length -gt 0) { $b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s); try { $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($b); [Environment]::SetEnvironmentVariable($env:TT_ENV_NAME, $plain, 'User'); Write-Host ('Saved ' + $env:TT_ENV_NAME + ' to Windows User environment (restart terminals/apps to pick it up).') } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) } } else { Write-Host 'Skipped.' }"
+pwsh -NoProfile -ExecutionPolicy Bypass -Command "$s = Read-Host -Prompt ('Enter ' + $env:TT_ENV_NAME + ' (leave blank to skip)') -AsSecureString; if ($s.Length -gt 0) { $b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s); try { $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($b); [Environment]::SetEnvironmentVariable($env:TT_ENV_NAME, $plain, 'User'); Write-Host ('Saved ' + $env:TT_ENV_NAME + ' to Windows User environment (restart terminals/apps to pick it up).') } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) } } else { Write-Host 'Skipped.' }"
 set "TT_ENV_NAME="
 exit /b 0
 
@@ -234,7 +234,7 @@ set "%~2=N"
 exit /b 0
 
 :refresh_path
-for /f "usebackq delims=" %%P in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "[Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')"`) do set "PATH=%%P"
+for /f "usebackq delims=" %%P in (`pwsh -NoProfile -ExecutionPolicy Bypass -Command "[Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')"`) do set "PATH=%%P"
 exit /b 0
 
 :done_ok

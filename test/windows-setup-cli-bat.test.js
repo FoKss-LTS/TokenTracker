@@ -50,3 +50,16 @@ test("setup-cli-accounts-win.bat covers required CLIs, consoles, masked secrets,
   assert.match(content, /if "%DO_HOOKS%"=="1" goto :install_hooks/);
   assert.match(content, /if "%DO_STATUS%"=="1" \(call :setup_tracker \|\| goto :fail\)/);
 });
+
+test("setup-cli-accounts-win.bat requires pwsh", () => {
+  const content = fs.readFileSync(batPath, "utf8");
+  assert.match(content, /where pwsh >nul 2>&1/);
+  assert.doesNotMatch(content, /where powershell >nul 2>&1/);
+  const invocations = content.match(/pwsh -NoProfile -ExecutionPolicy Bypass/g) || [];
+  assert.equal(invocations.length, 3, "expected all 3 PowerShell invocations to use pwsh");
+  assert.equal(
+    /powershell\s+-NoProfile/i.test(content),
+    false,
+    "should not invoke Windows PowerShell 5.1"
+  );
+});

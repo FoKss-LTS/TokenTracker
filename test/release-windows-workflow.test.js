@@ -40,10 +40,10 @@ test("workflow uses Windows runner", () => {
   );
 });
 
-test("workflow sets up .NET 8 SDK", () => {
+test("workflow sets up .NET 11 SDK", () => {
   const content = loadWorkflow();
   assert.ok(content.includes("setup-dotnet"));
-  assert.ok(/dotnet-version:\s*8\./.test(content));
+  assert.ok(/dotnet-version:\s*11\./.test(content));
 });
 
 test("workflow verifies version matches package.json and csproj", () => {
@@ -71,6 +71,8 @@ test("workflow builds dashboard before bundling EmbeddedServer", () => {
 test("workflow bundles EmbeddedServer via bundle-node.ps1", () => {
   const content = loadWorkflow();
   assert.ok(content.includes("bundle-node.ps1"));
+  assert.match(content, /pwsh -ExecutionPolicy Bypass -File TokenTrackerWin\/scripts\/bundle-node\.ps1/);
+  assert.doesNotMatch(content, /powershell -ExecutionPolicy Bypass -File TokenTrackerWin\/scripts\/bundle-node\.ps1/);
 });
 
 test("workflow publishes a self-contained win-x64 build", () => {

@@ -5,7 +5,7 @@ thin native shell around the same cross-platform pieces — the Node CLI, the lo
 `tracker serve` server, and the built dashboard — exposed as a resident **system
 tray** application.
 
-- **Stack:** .NET 8 WinForms + WebView2 (mirrors the macOS `NSStatusItem` + `WKWebView` design).
+- **Stack:** .NET 11 WinForms + WebView2 (mirrors the macOS `NSStatusItem` + `WKWebView` design).
 - **Scope (MVP):** tray icon, right-click menu (Open Dashboard / Sync Now / Launch at startup / Star on GitHub / Quit), auto-starts the local server, opens the dashboard in an embedded WebView2 window.
 
 ## What it does
@@ -53,20 +53,21 @@ force-killed (Task Manager "End task" / crash), not just on a graceful Quit.
 
 - Windows 10/11 with the **WebView2 Runtime** (preinstalled on Windows 11; the
   Evergreen runtime is otherwise auto-installed by Edge updates).
-- **.NET 8 SDK** to build.
+- **.NET 11 SDK** to build.
+- **PowerShell 7+ (`pwsh`)** for build/bundling scripts and Windows CLI commands.
 - A Node runtime + the tracker CLI — either bundled (`scripts\bundle-node.ps1`)
   or, for dev, system Node + this repo (see below).
 
 ## Build
 
 ```powershell
-dotnet build -c Debug   # output: bin\Debug\net8.0-windows\TokenTracker.exe
+dotnet build -c Debug   # output: bin\Debug\net11.0-windows10.0.19041.0\TokenTracker.exe
 ```
 
 The tray icon is committed at `assets\trayicon.ico`. To regenerate it:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\make-icon.ps1
+pwsh -ExecutionPolicy Bypass -File scripts\make-icon.ps1
 ```
 
 ## Run in dev (against this repo, no bundle)
@@ -82,7 +83,7 @@ Then point the app at system Node + the repo CLI via env vars and run it:
 ```powershell
 $env:TOKENTRACKER_NODE  = (Get-Command node).Source
 $env:TOKENTRACKER_ENTRY = "$PWD\..\bin\tracker.js"   # from TokenTrackerWin\
-.\bin\Debug\net8.0-windows\TokenTracker.exe
+.\bin\Debug\net11.0-windows10.0.19041.0\TokenTracker.exe
 ```
 
 The exe runs in the tray (no console window). Right-click the tray icon to quit.
@@ -95,7 +96,7 @@ win-x64 binary and copies the CLI source + built dashboard into `EmbeddedServer\
 
 ```powershell
 npm run dashboard:build                                   # from repo root
-powershell -ExecutionPolicy Bypass -File scripts\bundle-node.ps1
+pwsh -ExecutionPolicy Bypass -File scripts\bundle-node.ps1
 dotnet publish -c Release -r win-x64 --self-contained false
 ```
 

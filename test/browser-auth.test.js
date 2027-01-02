@@ -33,13 +33,13 @@ test("resolveBrowserLaunchCommand returns null for headless Linux without wslvie
   assert.equal(launch, null);
 });
 
-test("resolveBrowserLaunchCommand uses powershell on Windows and escapes single quotes", () => {
+test("resolveBrowserLaunchCommand uses pwsh on Windows and escapes single quotes", () => {
   const launch = resolveBrowserLaunchCommand("https://example.com/?q=it's&x=1", {
     platform: "win32",
   });
 
   assert.deepEqual(launch, {
-    command: "powershell.exe",
+    command: "pwsh",
     args: [
       "-NoProfile",
       "-NonInteractive",

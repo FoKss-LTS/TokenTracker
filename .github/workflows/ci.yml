@@ -222,7 +222,7 @@ jobs:
 
       - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: 11.0.x
 
       - uses: actions/setup-node@v7
         with:
@@ -299,7 +299,7 @@ jobs:
 
       - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: 11.0.x
 
       - uses: actions/setup-node@v7
         with:
@@ -360,7 +360,7 @@ jobs:
         env:
           NODE_CACHE_DIR: ${{ runner.temp }}\ttnode-22.22.2
         run: |
-          powershell -ExecutionPolicy Bypass -File TokenTrackerWin/scripts/bundle-node.ps1
+          pwsh -ExecutionPolicy Bypass -File TokenTrackerWin/scripts/bundle-node.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet publish TokenTrackerWin/TokenTrackerWin.csproj -c Release -r win-x64 --self-contained true -o TokenTrackerWin/publish
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

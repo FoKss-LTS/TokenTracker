@@ -1,4 +1,4 @@
-# ──────────────────────────────────────────────
+﻿# ──────────────────────────────────────────────
 # make-tray-mascot.ps1
 # Builds the Clawd tray icons from the macOS menu-bar mascot
 # (TokenTrackerBar .../MenuBarIcon.imageset/menubar_36.png), recoloured for the
@@ -7,8 +7,9 @@
 #   tray-mascot-onLight.ico  dark glyph   — for a light taskbar
 # The app picks one at runtime from the taskbar theme (SystemUsesLightTheme).
 #
-#   powershell -ExecutionPolicy Bypass -File scripts\make-tray-mascot.ps1
+#   pwsh -ExecutionPolicy Bypass -File scripts\make-tray-mascot.ps1
 # ──────────────────────────────────────────────
+#Requires -Version 7.0
 Add-Type -AssemblyName System.Drawing
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path

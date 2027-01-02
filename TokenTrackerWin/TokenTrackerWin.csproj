@@ -2,10 +2,10 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <!-- Windows SDK version is required (not bare net8.0-windows): the WebView2
+    <!-- Windows SDK version is required (not bare net11.0-windows): the WebView2
          CompositionControl pulls in WinRT projections (Microsoft.Windows.SDK.NET),
          which are only brought in when the TFM carries an explicit SDK version. -->
-    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <TargetFramework>net11.0-windows10.0.19041.0</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <!-- WPF is enabled so the dashboard window can host the WPF WebView2 control,
