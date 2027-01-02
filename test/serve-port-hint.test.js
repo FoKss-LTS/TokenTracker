@@ -477,6 +477,7 @@ test("real serve entry exits duplicate cleanly without replacing the first proce
 
   const port = await getFreePort();
   const entry = path.join(__dirname, "..", "bin", "tracker.js");
+  const localToken = "s".repeat(64);
   const env = {
     ...process.env,
     HOME: home,
@@ -485,7 +486,9 @@ test("real serve entry exits duplicate cleanly without replacing the first proce
     // The port contract owns the direct child. Proxy relaunch is covered
     // separately; killing its wrapper would leave inherited pipes open.
     TOKENTRACKER_PROXY_ENV_APPLIED: "1",
+    TOKENTRACKER_LOCAL_AUTH_TOKEN: localToken,
   };
+  delete env.TOKENTRACKER_APP_SHELL;
   const args = [entry, "serve", "--port", String(port), "--no-sync", "--no-open"];
 
   const first = cp.spawn(process.execPath, args, {
@@ -500,18 +503,29 @@ test("real serve entry exits duplicate cleanly without replacing the first proce
   await waitForLocalAuth(port, CURRENT_PACKAGE_VERSION);
   assert.equal(first.exitCode, null, `first serve exited early: ${firstOutput.stderr}`);
 
+  const unauthPreflight = await fetch(`http://127.0.0.1:${port}/api/auth/refresh`, {
+    method: "OPTIONS", headers: { Origin: `http://127.0.0.1:${port}` },
+  });
+  assert.equal(unauthPreflight.status, 401);
+  assert.equal((await unauthPreflight.json()).code, "local_auth_required");
+
   // Exercise the real serve preflight dispatch, which runs before API routing.
   for (const [origin, expected] of [["https://untrusted.example.invalid", 403], ["null", 403],
     [`http://127.0.0.1:${port}`, 204]]) {
     const response = await fetch(`http://127.0.0.1:${port}/api/auth/refresh`, {
-      method: "OPTIONS", headers: { Origin: origin },
+      method: "OPTIONS", headers: { Origin: origin, "X-TokenTracker-Local-Auth": localToken },
     });
     assert.equal(response.status, expected);
     assert.equal(response.headers.get("access-control-allow-origin"), null);
     assert.equal(response.headers.get("set-cookie"), null);
     if (expected === 403) assert.equal((await response.json()).code, "untrusted_auth_origin");
   }
-  const { token: localToken } = await (await fetch(`http://127.0.0.1:${port}/api/local-auth`)).json();
+  const unauthLocalInfo = await (await fetch(`http://127.0.0.1:${port}/api/local-auth`)).json();
+  assert.equal(unauthLocalInfo.token, undefined);
+  const authLocalInfo = await (await fetch(`http://127.0.0.1:${port}/api/local-auth`, {
+    headers: { "X-TokenTracker-Local-Auth": localToken },
+  })).json();
+  assert.equal(authLocalInfo.token, localToken);
   const markerUrl = `http://127.0.0.1:${port}/api/auth-bridge/verifier`;
   const marked = await fetch(markerUrl, { method: "PUT",
     headers: { "Content-Type": "application/json", "X-TokenTracker-Local-Auth": localToken },
