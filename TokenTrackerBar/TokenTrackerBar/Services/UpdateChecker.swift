@@ -50,6 +50,8 @@ final class UpdateChecker {
     }
 
     func check(silent: Bool = false) {
+        // Disabled in this fork: upstream releases from xiufengsun/TokenTracker would overwrite this fork's changes.
+        return
         guard !isBusy else { return }
 
         // Auto-update toggle: silent checks are exclusively launch-time background

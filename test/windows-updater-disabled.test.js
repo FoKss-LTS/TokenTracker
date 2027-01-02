@@ -21,3 +21,29 @@ test("Windows tray app never checks for or installs upstream releases", () => {
   assert.match(tray, /case "autoUpdateEnabled" when value is bool enabled && UpdatesSupported:/);
   assert.match(tray, /updatesSupported = UpdatesSupported,/);
 });
+
+test("macOS app never checks for or installs upstream releases", () => {
+  const checker = fs.readFileSync(
+    path.join(__dirname, "..", "TokenTrackerBar", "TokenTrackerBar", "Services", "UpdateChecker.swift"),
+    "utf8",
+  );
+  const bridge = fs.readFileSync(
+    path.join(__dirname, "..", "TokenTrackerBar", "TokenTrackerBar", "Services", "NativeBridge.swift"),
+    "utf8",
+  );
+  assert.match(
+    checker,
+    /func check\(silent: Bool = false\) \{\s*\/\/[^\n]*\n\s*return\b/,
+  );
+  assert.match(bridge, /"updatesSupported": false,/);
+  assert.match(bridge, /"autoUpdateEnabled": false,/);
+  assert.match(bridge, /"openAfterUpdateSupported": false,/);
+});
+
+test("dashboard settings footer never queries upstream GitHub releases", () => {
+  const menuBar = fs.readFileSync(
+    path.join(__dirname, "..", "dashboard", "src", "components", "settings", "MenuBarSection.jsx"),
+    "utf8",
+  );
+  assert.doesNotMatch(menuBar, /api\.github\.com\/repos\/xiufengsun\/TokenTracker\/releases/);
+});

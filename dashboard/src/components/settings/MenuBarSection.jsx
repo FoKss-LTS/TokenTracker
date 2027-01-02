@@ -3,8 +3,7 @@ import { Link } from "react-router-dom";
 import { Activity, ArrowUpRight, Download, RefreshCw, Sparkles } from "lucide-react";
 import { useNativeSettings } from "../../hooks/use-native-settings.js";
 import { useLocale } from "../../hooks/useLocale.js";
-import { ConfirmModal, WhatsNewModal } from "../../ui/components";
-import { showToast } from "../../ui/components/Toast.jsx";
+import { WhatsNewModal } from "../../ui/components";
 import { RELEASES_LIST_URL, STATUSPAGE_URL } from "../../lib/config";
 import { copy } from "../../lib/copy";
 import { cn } from "../../lib/cn";
@@ -300,73 +299,15 @@ export function MenuBarSection() {
   );
 }
 
-function hasUpdate(current, latest) {
-  function parseParts(v) {
-    return v.replace(/^v/, "").split(".").map(Number);
-  }
-  const currParts = parseParts(current);
-  const lateParts = parseParts(latest);
-  for (let i = 0; i < Math.max(currParts.length, lateParts.length); i++) {
-    const curr = currParts[i] || 0;
-    const late = lateParts[i] || 0;
-    if (curr < late) return true;
-    if (curr > late) return false;
-  }
-  return false;
-}
-
 export function NativeAppFooter() {
   const { available, settings, runAction } = useNativeSettings();
   const showNativeInfo = available && settings?.version;
   const nativePlatform = settings?.platform || "macos";
-  const [checking, setChecking] = React.useState(false);
-  const [updateModal, setUpdateModal] = React.useState({
-    open: false,
-    latestVersion: "",
-    htmlUrl: "",
-  });
-  const { resolvedLocale } = useLocale();
   const currentVersion = import.meta.env.VITE_APP_VERSION || "0.64.2";
   const resolvedVersion = normalizeVersion(
     (showNativeInfo ? settings.version : currentVersion) || currentVersion,
   );
   const recentUpdates = useRecentUpdatesModal(resolvedVersion);
-
-  const handleCheckUpdates = async () => {
-    setChecking(true);
-    try {
-      const res = await fetch("https://api.github.com/repos/xiufengsun/TokenTracker/releases/latest");
-      if (!res.ok) throw new Error("Failed to fetch");
-      const data = await res.json();
-      const latestVersion = data.tag_name;
-
-      if (hasUpdate(currentVersion, latestVersion)) {
-        setUpdateModal({
-          open: true,
-          latestVersion,
-          htmlUrl: data.html_url
-        });
-      } else {
-        showToast({
-          title: copy("settings.menubar.updates.upToDate"),
-        });
-      }
-    } catch (err) {
-      console.error("Check updates failed:", err);
-      showToast({
-        title: copy("settings.menubar.updates.failed"),
-      });
-    } finally {
-      setChecking(false);
-    }
-  };
-
-  const modalTitle = copy("settings.menubar.updates.modalTitle");
-  const modalDescription = copy("settings.menubar.updates.modalDescription", {
-    version: updateModal.latestVersion,
-  });
-  const modalConfirm = copy("settings.menubar.updates.modalConfirm");
-  const modalCancel = copy("settings.menubar.updates.modalCancel");
 
   return (
     <div className="mt-6 flex flex-col items-center justify-center gap-4 text-xs text-oai-gray-500 dark:text-oai-gray-400">
@@ -411,15 +352,6 @@ export function NativeAppFooter() {
               {copy("settings.menubar.recentUpdates")}
             </button>
             <span aria-hidden>·</span>
-            <button
-              type="button"
-              onClick={handleCheckUpdates}
-              disabled={checking}
-              className="underline-offset-2 transition-colors hover:text-oai-gray-700 hover:underline dark:hover:text-oai-gray-300 disabled:opacity-50"
-            >
-              {checking ? copy("settings.menubar.updates.checking") : copy("settings.menubar.checkUpdates")}
-            </button>
-            <span aria-hidden>·</span>
           </>
         )}
         <a
@@ -442,19 +374,6 @@ export function NativeAppFooter() {
         loading={recentUpdates.loading}
         fetchError={recentUpdates.fetchError}
         onRetry={recentUpdates.retry}
-      />
-
-      <ConfirmModal
-        open={updateModal.open}
-        title={modalTitle}
-        description={modalDescription}
-        confirmLabel={modalConfirm}
-        cancelLabel={modalCancel}
-        onConfirm={() => {
-          window.open(updateModal.htmlUrl, "_blank");
-          setUpdateModal((prev) => ({ ...prev, open: false }));
-        }}
-        onCancel={() => setUpdateModal((prev) => ({ ...prev, open: false }))}
       />
     </div>
   );
