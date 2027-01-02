@@ -219,6 +219,8 @@ const {
   computeRowCost,
   computeRowTierCosts,
   ensurePricingLoaded,
+  refreshPricingManual,
+  getPricingHealth,
   getPricingRevision,
   getModelPricingInfo,
 } = require("./pricing");
@@ -1689,7 +1691,7 @@ function buildProxyHeaders(headers) {
 // Main handler factory
 // ---------------------------------------------------------------------------
 
-function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir: isolatedTrackerDataDir = null, syncContext = null, localHosts = null, whatsNewService = null, githubStarService = null, localAuthToken: providedLocalAuthToken = null, requireLocalAuth = false }) {
+function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir: isolatedTrackerDataDir = null, syncContext = null, localHosts = null, whatsNewService = null, githubStarService = null, localAuthToken: providedLocalAuthToken = null, requireLocalAuth = false, pricingCachePath = null, pricingFetchImpl = null }) {
   const t3QuotaSource = t3QuotaSourceConfig(process.env);
   const githubStar = githubStarService || createGithubStarService();
   const qp = queuePath || resolveQueuePath();
@@ -1727,6 +1729,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     ? providedLocalAuthToken
     : crypto.randomBytes(24).toString("hex");
   const trackerDataDir = isolatedTrackerDataDir || path.dirname(qp);
+  const resolvedPricingCachePath = pricingCachePath || path.join(path.dirname(trackerDataDir), "cache", "pricing.json");
   const { createLimitProfiles, ProfileError } = require("./limit-profiles");
   const limitProfiles = createLimitProfiles({ trackerDir: trackerDataDir });
   const cursorLogin = require("./cursor-login").createCursorLogin({ trackerDir: trackerDataDir });
@@ -4778,6 +4781,47 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         config = {};
       }
       json(res, { disabled: isTelemetryDisabled({ env: process.env, config }) });
+      return true;
+    }
+
+    // --- model pricing status (GET, offline) & manual LiteLLM refresh (POST) ---
+    if (p === "/functions/tokentracker-pricing") {
+      const method = String(req.method || "GET").toUpperCase();
+      if (method === "GET") {
+        if (!hasAllowedLoopbackOrigin(req.headers || {}, { localHosts: getEffectiveLocalHostsSafe() }) || req.headers?.["sec-fetch-site"] === "cross-site") {
+          json(res, { error: "Forbidden" }, 403);
+          return true;
+        }
+        await ensurePricingLoaded({ cachePath: resolvedPricingCachePath });
+        json(res, { ok: true, ...getPricingHealth() });
+        return true;
+      }
+      if (method === "POST") {
+        if (!isAuthorizedLocalMutation(req) || req.headers?.["sec-fetch-site"] === "cross-site") {
+          json(res, { ok: false, code: "unauthorized", error: "Unauthorized" }, 401);
+          return true;
+        }
+        const result = await refreshPricingManual({
+          cachePath: resolvedPricingCachePath,
+          ...(pricingFetchImpl ? { fetchImpl: pricingFetchImpl } : {}),
+        });
+        if (result.ok) {
+          json(res, { ok: true, ...result.pricing });
+          return true;
+        }
+        json(
+          res,
+          {
+            ok: false,
+            code: "pricing_refresh_failed",
+            error: result.error || "Pricing refresh failed",
+            ...result.pricing,
+          },
+          502,
+        );
+        return true;
+      }
+      json(res, { error: "Method Not Allowed" }, 405);
       return true;
     }
 

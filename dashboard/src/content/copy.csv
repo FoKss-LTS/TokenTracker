@@ -2551,3 +2551,13 @@ radar.alert.body_confirmed,ui,ResetRadarPage,ResetRadarPage,alert_confirmed,"You
 radar.alert.body_rolling,ui,ResetRadarPage,ResetRadarPage,alert_rolling,"A global {{provider}} quota reset is rolling out now.",,active
 radar.alert.body_announced,ui,ResetRadarPage,ResetRadarPage,alert_announced,"A global {{provider}} quota reset was just announced.",,active
 radar.sidebar.active_aria,ui,*,Sidebar,sidebar_active_radar,"Active reset signal",,active
+settings.local_data.pricing.title,settings,SettingsPage,PricingCatalogCard,title,"Model pricing",,active
+settings.local_data.pricing.subtitle,settings,SettingsPage,PricingCatalogCard,subtitle,"Uses the bundled LiteLLM catalog and curated overrides offline. Check manually to download updated model rates.",,active
+settings.local_data.pricing.catalog,settings,SettingsPage,PricingCatalogCard,catalog,"LiteLLM rate catalog",,active
+settings.local_data.pricing.refresh,settings,SettingsPage,PricingCatalogCard,refresh,"Check pricing",,active
+settings.local_data.pricing.refreshing,settings,SettingsPage,PricingCatalogCard,refreshing,"Checking pricing…",,active
+settings.local_data.pricing.status_cached,settings,SettingsPage,PricingCatalogCard,status_cached,"{{count}} models · updated {{time}}",,active
+settings.local_data.pricing.status_bundled,settings,SettingsPage,PricingCatalogCard,status_bundled,"{{count}} models · bundled snapshot ({{time}})",,active
+settings.local_data.pricing.status_count,settings,SettingsPage,PricingCatalogCard,status_count,"{{count}} models loaded",,active
+settings.local_data.pricing.updated,settings,SettingsPage,PricingCatalogCard,updated,"Model pricing updated ({{count}} models).",,active
+settings.local_data.pricing.error,settings,SettingsPage,PricingCatalogCard,error,"Couldn't refresh model pricing. Existing local rates are still in use.",,active

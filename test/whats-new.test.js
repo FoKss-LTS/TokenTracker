@@ -747,3 +747,50 @@ test("local API persists wrapped announcement year monotonically with auth and k
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("default whats-new service and local API make no external fetch calls for since or all mode", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-whats-new-offline-"));
+  const queuePath = path.join(tmpDir, "queue.jsonl");
+  const configPath = path.join(tmpDir, "config.json");
+  fs.writeFileSync(configPath, JSON.stringify({ whatsNewSeenVersion: "1.5.50" }, null, 2));
+  const srv = await startTestServer({
+    queuePath,
+    trackerDataDir: tmpDir,
+    serverVersion: "1.5.77",
+  });
+  const realFetch = globalThis.fetch;
+  let externalCalls = 0;
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input?.url || String(input);
+    if (url.startsWith(srv.baseUrl)) {
+      return realFetch(input, init);
+    }
+    externalCalls += 1;
+    throw new Error(`Unexpected external fetch: ${url}`);
+  };
+  try {
+    const direct = createWhatsNewService({ cachePath: path.join(tmpDir, "releases-cache.json") });
+    const directReleases = await direct.getReleases({ currentVersion: "1.5.77", forceRefresh: true });
+    assert.deepEqual(directReleases, { releases: [], fetchError: false, stale: false });
+    const enriched = await direct.enrichEmptyReleases([
+      normalizeGitHubRelease({
+        tag_name: "v1.5.51",
+        body: "**Full Changelog**: https://github.com/xiufengsun/TokenTracker/compare/v1.5.50...v1.5.51",
+      }),
+    ]);
+    assert.equal(enriched[0].compareIncomplete, undefined);
+
+    for (const mode of ["since", "all"]) {
+      const res = await fetch(`${srv.baseUrl}/functions/tokentracker-whats-new?mode=${mode}&refresh=1`);
+      assert.equal(res.status, 200, mode);
+      const body = await res.json();
+      assert.equal(body.fetchError, false, mode);
+      assert.equal(body.incomplete, false, mode);
+    }
+    assert.equal(externalCalls, 0);
+  } finally {
+    globalThis.fetch = realFetch;
+    await srv.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
