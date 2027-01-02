@@ -174,6 +174,8 @@ test("canonical pricing block retains regression-prone entries and matcher order
     '"grok-4.7"',
     '"grok-4.7-latest"',
     '"grok-4.7-build-fast"',
+    '"grok-5-beta"',
+    '"grok-5-beta-576k"',
     '"qwen4-max-preview"',
     '"composer-2.5"',
     '"composer-2.5-fast"',
@@ -225,6 +227,10 @@ test("canonical pricing block retains regression-prone entries and matcher order
   );
   order('lower.includes("kimi-k2.6")', 'lower.includes("kimi")');
   order('lower.includes("mimo-v2.5-pro")', 'lower.includes("mimo-v2.5")');
+  order(
+    'grok5Sku[1] ? "grok-5-beta-576k" : "grok-5-beta"',
+    'lower.includes("grok-4.7") && lower.includes("fast")',
+  );
   order(
     'lower.includes("grok-4.7") && lower.includes("fast")',
     'lower.includes("grok-4.7"))',
@@ -789,8 +795,8 @@ test("Kimi K3.1 Pro / Highspeed priced distinctly from kimi-k3 locally and in al
         { input: 0.75, output: 3.75, cache_read: 0.075 },
         `${name}: ${flash}`,
       );
-      assert.equal(localPricing(flash).input, 0.75, `local ${flash}`);
-      assert.equal(localPricing(flash).output, 3.75, `local ${flash}`);
+      assert.equal(localPricing(flash, { at: "2026-12-31T00:00:00Z" }).input, 0.75, `local ${flash}`);
+      assert.equal(localPricing(flash, { at: "2026-12-31T00:00:00Z" }).output, 3.75, `local ${flash}`);
       assert.notDeepEqual(
         JSON.parse(JSON.stringify(edgePricing(flash))),
         JSON.parse(JSON.stringify(edgePricing("gemini-3-flash-preview"))),
@@ -933,9 +939,9 @@ test("Antigravity -control, -tiered, -minimal, and gpt-oss-120b variants stay in
     for (const [model, expected] of pricedCases) {
       assert.deepEqual(norm(JSON.parse(JSON.stringify(edgePricing(model, "antigravity")))), expected, `${name}: ${model}`);
       for (const source of ["antigravity", "cursor", undefined]) {
-        const local = localPricing(model, source ? { source } : {});
+        const local = localPricing(model, { source, at: "2026-12-31T00:00:00Z" });
         assert.deepEqual(norm(local), expected, `local(${source || "default"}) ${model}`);
-        assert.equal(getModelPricingInfo(model, source ? { source } : {}).status, "priced", `status(${source || "default"}) ${model}`);
+        assert.equal(getModelPricingInfo(model, { source, at: "2026-12-31T00:00:00Z" }).status, "priced", `status(${source || "default"}) ${model}`);
       }
     }
 
@@ -1043,7 +1049,7 @@ test("Antigravity -control, -tiered, -minimal, and gpt-oss-120b variants stay in
       expected,
       `worker report-pricing: ${model}`,
     );
-    const usagePricing = workerAccountMod.getUsageModelPricing(model, "antigravity");
+    const usagePricing = workerAccountMod.getUsageModelPricing(model, "antigravity", "2026-12-31T00:00:00Z");
     assert.equal(usagePricing.status, "priced", `worker getUsageModelPricing status: ${model}`);
     assert.deepEqual(norm(usagePricing), expected, `worker getUsageModelPricing rates: ${model}`);
     assert.ok(
@@ -1059,7 +1065,7 @@ test("Antigravity -control, -tiered, -minimal, and gpt-oss-120b variants stay in
       `worker report-pricing: ${model} must stay unpriced`,
     );
     assert.equal(
-      workerAccountMod.getUsageModelPricing(model, "antigravity").status,
+      workerAccountMod.getUsageModelPricing(model, "antigravity", "2026-12-31T00:00:00Z").status,
       "unpriced",
       `worker getUsageModelPricing: ${model} must stay unpriced`,
     );
@@ -1200,5 +1206,162 @@ test("Antigravity -control, -tiered, -minimal, and gpt-oss-120b variants stay in
     assert.equal(workerAccountMod.getUsageModelPricing(model, "cline").status, "free", `worker status: ${model}`);
     assert.equal(workerAccountMod.computeRowCost(oneMRow(model, "cline")), 0, `worker computeRowCost: ${model}`);
     assert.equal(workerPublicMod.publicRowCost(oneMRow(model, "cline")), 0, `worker publicRowCost: ${model}`);
+  }
+});
+
+test("LongCat-2.5 and Hy4.1 flash stay in parity across local, edge, and Worker pricing without falling back to longcat-2.0 or hy4-preview", () => {
+  const localPricing = require("../src/lib/pricing");
+  const cases = [
+    {
+      models: ["longcat-2.5", "LongCat-2.5", "meituan/longcat-2.5"],
+      expected: { input: 0.3, output: 1.2, cache_read: 0.006, cache_write: 0.3 },
+    },
+    {
+      models: ["longcat-2.0"],
+      expected: { input: 0.278, output: 1.111, cache_read: 0.00556, cache_write: 0.278 },
+    },
+    {
+      models: ["hy4-flash", "hy4-flash-agent", "HY4-FLASH", "tencent/hy4-flash"],
+      expected: { input: 0.069, output: 0.278, cache_read: 0.00278, cache_write: 0.069 },
+    },
+    {
+      models: ["hy4-preview", "hy4-preview-agent"],
+      expected: { input: 0.833, output: 2.5, cache_read: 0.042, cache_write: 0.833 },
+    },
+  ];
+  const pick = (r) => ({
+    input: r.input,
+    output: r.output,
+    cache_read: r.cache_read,
+    cache_write: r.cache_write,
+  });
+
+  const edgeFiles = [CANONICAL, ...MIRRORS];
+  const edgeGetPricing = edgeFiles.map((name) => {
+    const script = transformSync(extractBlock(name), { loader: "ts", format: "cjs" }).code;
+    const ctx = vm.createContext({});
+    vm.runInContext(script, ctx);
+    return [name, ctx.getModelPricing];
+  });
+
+  for (const { models, expected } of cases) {
+    for (const model of models) {
+      assert.deepStrictEqual(pick(localPricing.getModelPricing(model)), expected, `local: ${model}`);
+      for (const [name, fn] of edgeGetPricing) {
+        assert.deepStrictEqual(pick(fn(model)), expected, `${name}: ${model}`);
+      }
+    }
+  }
+});
+
+test("Grok 5 Beta and Grok 5 Beta 576k stay in parity across local, edge, and Worker pricing without collapsing 576k", () => {
+  const localPricing = require("../src/lib/pricing");
+  const cases = [
+    {
+      models: [
+        "grok-5-beta",
+        "xai/grok-5-beta",
+        "Grok 5 Beta",
+        "grok-5-beta-low",
+        "grok-5-beta-medium",
+        "grok-5-beta-high",
+        "grok-5-beta-max",
+        "grok-5-beta-thinking",
+      ],
+      expected: { input: 1, output: 3, cache_read: 0.1, cache_write: 0 },
+    },
+    {
+      models: [
+        "grok-5-beta-576k",
+        "xai/grok-5-beta-576k",
+        "Grok 5 Beta 576k",
+        "grok-5-beta-576k-low",
+        "grok-5-beta-576k-medium",
+        "grok-5-beta-576k-high",
+        "grok-5-beta-576k-max",
+        "grok-5-beta-576k-thinking",
+      ],
+      expected: { input: 2, output: 6, cache_read: 0.2, cache_write: 0 },
+    },
+  ];
+  const pick = (r) => ({
+    input: r.input,
+    output: r.output,
+    cache_read: r.cache_read,
+    cache_write: r.cache_write || 0,
+  });
+
+  const edgeFiles = [CANONICAL, ...MIRRORS];
+  const edgeGetPricing = edgeFiles.map((name) => {
+    const script = transformSync(extractBlock(name), { loader: "ts", format: "cjs" }).code;
+    const ctx = vm.createContext({});
+    vm.runInContext(script, ctx);
+    return [name, ctx.getModelPricing];
+  });
+
+  for (const { models, expected } of cases) {
+    for (const model of models) {
+      assert.deepStrictEqual(pick(localPricing.getModelPricing(model)), expected, `local: ${model}`);
+      for (const [name, fn] of edgeGetPricing) {
+        assert.deepStrictEqual(pick(fn(model)), expected, `${name}: ${model}`);
+      }
+    }
+  }
+
+  const zero = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+  for (const blocked of [
+    "grok-5-beta-fast",
+    "grok-5-betamax",
+    "grok-5-beta-576k-preview",
+    "grok-5-beta-free",
+    "grok-5-beta-free-high",
+    "grok-5-beta-576k-free-thinking",
+    "grok-5-beta-batch",
+    "grok-5-beta-flex",
+    "cline-free/grok-5-beta",
+    "local/grok-5-beta",
+  ]) {
+    assert.deepStrictEqual(pick(localPricing.getModelPricing(blocked)), zero, `local blocked: ${blocked}`);
+    for (const [name, fn] of edgeGetPricing) {
+      assert.deepStrictEqual(pick(fn(blocked)), zero, `${name} blocked: ${blocked}`);
+    }
+  }
+});
+
+test("BuildItOmi Arka stays in parity across local and all edge pricing functions", () => {
+  const localPricing = require("../src/lib/pricing");
+  const models = ["arka-1.3-max", "arka-1.2-max", "arka", "ARKA-1.3-MAX", "openai/arka-1.3-max", "builditomi/arka-1.2-max", "openrouter/builditomi/arka", "Arka 1.3 Max", "Arka 1.2 Max", "Arka 1.2", "arka-1.3-max-high", "arka-1.2-max-max", "openai/arka-1-3-max", "arka-1-2-max", "Arka\t1.3 Max", "arka-1.1", "Arka 1.1"];
+  const blocked = ["arka-1.4-max", "arka-1.3", "arka-1.3-max-fast", "arka-1.3-max-preview", "arka-1.3-max-free", "arka-1.2-max:free", "arka-free", "arka-1.3-max-batch", "arka-1.3-max-flex", "cline-free/arka-1.3-max", "cline-pass/arka", "local/arka-1.3-max", "unpriced/arka-1.2-max", "lmstudio/arka", "cline-pass-openai/arka-1.3-max", "cline-free-openai/arka-1.2-max", "(Free) openai/arka-1.3-max", "openai (Free) /arka-1.2-max", "gateway.cline-pass/arka", "gateway.cline-free/arka-1.3-max"];
+  const pick = (r) => ({
+    input: r.input,
+    output: r.output,
+    cache_read: r.cache_read || 0,
+    cache_write: r.cache_write || 0,
+  });
+  const expected = { input: 0.1, output: 0.4, cache_read: 0.1, cache_write: 0.1 };
+  const zero = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+  const resolvers = [["local", (model) => localPricing.getModelPricing(model)]];
+  for (const name of [CANONICAL, ...MIRRORS]) {
+    const script = transformSync(extractBlock(name), { loader: "ts", format: "cjs" }).code;
+    const ctx = vm.createContext({});
+    vm.runInContext(script, ctx);
+    resolvers.push([name, ctx.getModelPricing]);
+  }
+  for (const [name, fn] of resolvers) {
+    for (const model of models) assert.deepStrictEqual(pick(fn(model)), expected, name + ": " + model);
+    for (const model of blocked) assert.deepStrictEqual(pick(fn(model)), zero, name + ": " + model);
+  }
+});
+
+test("BuildItOmi Arka Antigravity and whitespace routes match across edge functions", () => {
+  for (const name of [CANONICAL, ...MIRRORS]) {
+    const script = transformSync(extractBlock(name), { loader: "ts", format: "cjs" }).code;
+    const ctx = vm.createContext({});
+    vm.runInContext(script, ctx);
+    for (const model of ["antigravity-arka-1.3-max", "antigravity-arka-1.2-max"]) {
+      assert.equal(ctx.getModelPricing(model, "antigravity").input, 0.1, name + ": " + model);
+      assert.equal(ctx.getModelPricing(model, "cursor").input, 0, name + ": " + model);
+    }
+    assert.equal(ctx.getModelPricing("local / Arka 1.3 Max", "cursor").input, 0, name);
   }
 });

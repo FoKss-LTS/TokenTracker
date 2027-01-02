@@ -129,6 +129,8 @@ const CODEX_USAGE_VERSION = 1;
 const CLAUDE_DEDUP_VERSION = 1;
 // Invalidate Claude session rows when title resolution changes (prefer /rename custom-title).
 const CLAUDE_TITLE_VERSION = 1;
+// Invalidate pi session rows after counting usage outside assistant messages.
+const PI_USAGE_VERSION = 1;
 // Refresh Antigravity without invalidating unrelated session rows.
 const ANTIGRAVITY_SESSION_VERSION = 4;
 const TIMED_SOURCES = new Set(["codex", "claude", "zcode", "dsh"]);
@@ -326,8 +328,8 @@ function serializeSessionRecord(row) {
   return JSON.stringify({ ...row, model_usage: row.model_usage.map(serializeModelUsageRow) });
 }
 
-// GPT-6.2's dated Ultrafast promotion must use usage time, never the date
-// a session is opened. Preserve all other models' existing pricing behavior.
+// GPT-6.2's Ultrafast promotion, Gemini Flash and Hy4's rate changes
+// must use usage time, never the date a session is opened.
 function sessionModelCost(record, row) {
   if (record.source === "grok" && Array.isArray(record.usage_buckets)) {
     const buckets = record.usage_buckets.filter((bucket) => bucket.model === row.model);
@@ -342,7 +344,12 @@ function sessionModelCost(record, row) {
     const fromBuckets = routedSessionModelCost(record, row);
     if (fromBuckets !== null) return fromBuckets;
   }
-  if (!/gpt-6[.-]2-(?:astra|sol)/i.test(String(row.model))) {
+  // Include provider prefixes, display names and serving-arm aliases. The
+  // pricing engine still decides which variants/routes are priced or free.
+  const model = String(row.model).toLowerCase().replace(/[^a-z0-9.]+/g, "-");
+  if (!/gpt-6[.-]2-(?:astra|sol)/i.test(String(row.model))
+    && !/(?:^|-)gemini-3[.-][678]-flash(?:-|$)/.test(model)
+    && !/(?:^|\/)hy4(?:-agent)?$/i.test(String(row.model).trim())) {
     return computeRowCost({ source: record.source, ...row });
   }
   const buckets = (Array.isArray(record.usage_buckets) ? record.usage_buckets : []).filter((bucket) =>
@@ -2925,7 +2932,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
         // directories; the per-file stat reuse below still avoids re-parsing.
         !recheck &&
         Boolean(previousMeta.signature) &&
-        !retryZcodeScan && !retryOpencodeScan && !retryKimiScan && !retryOmpScan && !retryDshScan && !retryPiScan && !retryAntigravityScan && previousMeta.version === SIDECAR_VERSION && previousMeta.codex_usage_version === CODEX_USAGE_VERSION && previousMeta.claude_dedup_version === CLAUDE_DEDUP_VERSION && previousMeta.claude_title_version === CLAUDE_TITLE_VERSION && previousMeta.antigravity_session_version === ANTIGRAVITY_SESSION_VERSION && previousMeta.performance_windows === 1 &&
+        !retryZcodeScan && !retryOpencodeScan && !retryKimiScan && !retryOmpScan && !retryDshScan && !retryPiScan && !retryAntigravityScan && previousMeta.version === SIDECAR_VERSION && previousMeta.codex_usage_version === CODEX_USAGE_VERSION && previousMeta.claude_dedup_version === CLAUDE_DEDUP_VERSION && previousMeta.claude_title_version === CLAUDE_TITLE_VERSION && previousMeta.pi_usage_version === PI_USAGE_VERSION && previousMeta.antigravity_session_version === ANTIGRAVITY_SESSION_VERSION && previousMeta.performance_windows === 1 &&
         Number.isFinite(checkedAt) &&
         Date.now() - checkedAt < Math.max(0, Number(cacheTtlMs) || 0)
       ) {
@@ -2981,7 +2988,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
   // transcript, so a transient read/parse failure can recover without waiting
   // for the file itself to change.
   const retrySkippedOnRecheck = recheck && Number(previousMeta?.skipped_files) > 0;
-  if (!force && !retrySkippedOnRecheck && !retryZcodeScan && !retryOpencodeScan && !retryKimiScan && !retryOmpScan && !retryDshScan && !retryPiScan && !retryAntigravityScan && previousMeta?.version === SIDECAR_VERSION && previousMeta.codex_usage_version === CODEX_USAGE_VERSION && previousMeta.claude_dedup_version === CLAUDE_DEDUP_VERSION && previousMeta.claude_title_version === CLAUDE_TITLE_VERSION && previousMeta.antigravity_session_version === ANTIGRAVITY_SESSION_VERSION && previousMeta.performance_windows === 1 && previousMeta.signature === signature) {
+  if (!force && !retrySkippedOnRecheck && !retryZcodeScan && !retryOpencodeScan && !retryKimiScan && !retryOmpScan && !retryDshScan && !retryPiScan && !retryAntigravityScan && previousMeta?.version === SIDECAR_VERSION && previousMeta.codex_usage_version === CODEX_USAGE_VERSION && previousMeta.claude_dedup_version === CLAUDE_DEDUP_VERSION && previousMeta.claude_title_version === CLAUDE_TITLE_VERSION && previousMeta.pi_usage_version === PI_USAGE_VERSION && previousMeta.antigravity_session_version === ANTIGRAVITY_SESSION_VERSION && previousMeta.performance_windows === 1 && previousMeta.signature === signature) {
     const cached = readSidecarWithMeta(sidecarPath, previousMeta);
     // A missing/corrupt sidecar reads as an empty list. The source signature
     // can still match, so only an explicit refresh used to notice the loss;
@@ -3255,7 +3262,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
     // so reusing it still reports the row as partial, and a refresh rescans it.
     let partialFiles = 0;
     const needsTimings = TIMED_SOURCES.has(entry.source) && previousMeta?.performance_windows !== 1;
-    if (!force && !needsTimings && !(entry.source === "codex" && previousMeta?.codex_usage_version !== CODEX_USAGE_VERSION) && !(entry.source === "claude" && (previousMeta?.claude_dedup_version !== CLAUDE_DEDUP_VERSION || previousMeta?.claude_title_version !== CLAUDE_TITLE_VERSION)) && !(entry.source === "zcode" && retryZcodeScan) && !(entry.source === "opencode" && retryOpencodeScan) && !(entry.source === "kimi" && retryKimiScan) && !(entry.source === "omp" && retryOmpScan) && !(entry.source === "dsh" && retryDshScan) && !(entry.source === "pi" && retryPiScan) && !(retrySkippedOnRecheck && previousFiles[cacheKey]?.skipped_files > 0) && (reuse = cachedEntryReuse(entry.source, previousFiles[cacheKey]?.stat_key, statKey, [entry.filePath].flat().filter(Boolean).length)) &&
+    if (!force && !needsTimings && !(entry.source === "codex" && previousMeta?.codex_usage_version !== CODEX_USAGE_VERSION) && !(entry.source === "claude" && (previousMeta?.claude_dedup_version !== CLAUDE_DEDUP_VERSION || previousMeta?.claude_title_version !== CLAUDE_TITLE_VERSION)) && !(entry.source === "zcode" && retryZcodeScan) && !(entry.source === "opencode" && retryOpencodeScan) && !(entry.source === "kimi" && retryKimiScan) && !(entry.source === "omp" && retryOmpScan) && !(entry.source === "dsh" && retryDshScan) && !(entry.source === "pi" && (retryPiScan || previousMeta?.pi_usage_version !== PI_USAGE_VERSION)) && !(retrySkippedOnRecheck && previousFiles[cacheKey]?.skipped_files > 0) && (reuse = cachedEntryReuse(entry.source, previousFiles[cacheKey]?.stat_key, statKey, [entry.filePath].flat().filter(Boolean).length)) &&
       (!reuse.verify || (previousFiles[cacheKey]?.content_digest && previousFiles[cacheKey].content_digest === transcriptDigest(entry.filePath)))) {
       if (entry.source === "zcode" || entry.source === "opencode" || entry.source === "kimi" || entry.source === "omp" || entry.source === "dsh" || entry.source === "pi") {
         // One db scans to many cached rows; recover them all from the previous
@@ -3401,6 +3408,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
       codex_usage_version: CODEX_USAGE_VERSION,
       claude_dedup_version: CLAUDE_DEDUP_VERSION,
       claude_title_version: CLAUDE_TITLE_VERSION,
+      pi_usage_version: PI_USAGE_VERSION,
       antigravity_session_version: ANTIGRAVITY_SESSION_VERSION,
       performance_windows: 1,
       antigravity_files: [...new Set(discovered.antigravity.map(antigravityDirectoryKey))],
@@ -3467,6 +3475,7 @@ function peekCachedSessionAnalytics({ home = os.homedir(), cacheTtlMs = 5 * 60_0
     meta.codex_usage_version !== CODEX_USAGE_VERSION ||
     meta.claude_dedup_version !== CLAUDE_DEDUP_VERSION ||
     meta.claude_title_version !== CLAUDE_TITLE_VERSION ||
+    meta.pi_usage_version !== PI_USAGE_VERSION ||
     meta.antigravity_session_version !== ANTIGRAVITY_SESSION_VERSION ||
     meta.performance_windows !== 1
   ) {

@@ -18,10 +18,10 @@ This hardened fork differs from upstream TokenTracker in these ways:
 - **No GitHub token is used.** The star counter makes an anonymous request; the Star button opens GitHub in your browser.
 - **Skill downloads are off.** The Skills tab manages skills already on disk. Browsing the remote catalog, installing, updating or adding a GitHub repo returns an error and makes no network request.
 - **Your computer's hostname is never sent.** Cloud device registration uses a generic label ("Windows computer", "Mac", "Linux computer"), and CLI sign-in reports only OS and CPU architecture.
-- **The Windows app does not check for or install updates.** Its updater installed upstream releases, which would replace this fork's changes. Update by pulling and rebuilding the fork yourself.
+- **Neither the CLI nor the Windows app checks for or installs updates.** Their updaters point at upstream releases, which would replace this fork's changes. Update by pulling and rebuilding the fork yourself.
 - **The local dashboard server requires an access key** on every API route and page (see §3.4). The key is not printed when a desktop app supplied it, because that app logs the server's output.
 - **Opening the dashboard contacts no directory or advertising sites.** Upstream's page loads about 18 "listed on" badge images; they are removed here.
-- **Signed out, the dashboard does not contact the TokenTracker cloud on its own.** Upstream preloads the leaderboard and tries to restore a session on every open. Here that happens only when you open the leaderboard or a Cloud page, or sign in.
+- **Signed out, the dashboard does not contact the TokenTracker cloud on its own.** Upstream preloads the leaderboard, prewarms Reset Radar on startup, and tries to restore a session on every open. Here those happen only when you open the leaderboard, Reset Radar, or a Cloud page, or sign in.
 
 ---
 
@@ -68,13 +68,14 @@ To erase everything TokenTracker knows about you, delete that directory. `tokent
 
 | Request | Destination | What is sent | Frequency |
 |---|---|---|---|
-| **Anonymous heartbeat** | `srctyff5.us-east.insforge.app` | A one-way hash of the machine id, plus the app version, OS platform, and app shell (`cli` / `macos` / `windows` / `linux`) as separate plain fields. Nothing else. | At most once per day |
+| **Anonymous heartbeat** | `api.tokentracker.cc` | A one-way hash of the machine id, plus the app version, OS platform, and app shell (`cli` / `macos` / `windows` / `linux`) as separate plain fields. Nothing else. | At most once per day |
 | **Dashboard analytics** | `us.i.posthog.com` (PostHog) | Pageviews and explicitly instrumented feature events, plus which shell you use. Autocapture and session recording are **off**; browser Do-Not-Track is respected. | While the dashboard is open |
 | **Error reporting** | `*.ingest.sentry.io` (Sentry) | Crash/exception events from the dashboard and (when enabled) the Node CLI/EmbeddedServer: stack traces, release, environment, and shell tag. **Off unless a DSN is configured.** Session Replay and performance tracing are off. Common secret patterns (tokens, Authorization headers, JWTs) are scrubbed before send; console breadcrumbs are dropped. On the hosted dashboard, browser Do-Not-Track / Global Privacy Control is respected (same idea as PostHog). | On uncaught errors only |
 | **Provider quota reads** | The provider's own API (`api.anthropic.com`, `chatgpt.com`, `cursor.com`, `api.github.com`, `api.kimi.com`, `api.z.ai`, `qoder.com`, `qoder.com.cn`, `openapi.qoder.sh`, `openapi.qoder.com.cn`, `cloudcode-pa.googleapis.com`, …) | Whatever that provider's own endpoint requires, authenticated with the credentials **that provider already stored on your machine**. Your computer contacts the provider directly. The raw response stays on the device. Section 4 describes which quota fields can sync separately. If you enable **Use System Certificates** in the macOS app (off by default), the bundled server also trusts eligible certificates from your macOS Keychain; certificate and hostname checks stay enabled, and a trusted inspection proxy can read provider credentials and responses for traffic it intercepts. | During normal desktop quota reads, including manual refreshes |
 | **TRAE Work CN usage read** | TRAE's internal API | Transmits the existing sign-in authorization from the locally signed-in TRAE Work CN app to TRAE; reads usage metadata only. TokenTracker never persists or logs the auth token or prompt/response content. | Off unless you set `TOKENTRACKER_TRAE_CN_USAGE=1`; then during eligible non-background sync when local TRAE Work CN auth exists |
 | **GitHub star count** | `api.github.com` | Nothing but the request itself (public repo metadata). No GitHub token is attached, even if `GH_TOKEN`, `GITHUB_TOKEN` or a `gh` login exists | On dashboard load |
 | **Update check** | `api.github.com` | Nothing but the request itself | Windows: never in this fork. macOS: only when you click "Check for Updates" |
+| **CLI update check** | `registry.npmjs.org` | Nothing but the request itself. Disabled in this fork | Never in this fork |
 | **Pricing data refresh** | `raw.githubusercontent.com` | Nothing but the request itself (public model pricing JSON from BerriAI/litellm) | At most once every 24 hours when the local pricing cache is missing or stale |
 
 In this fork the heartbeat, dashboard analytics, and Sentry error reporting are **off by default** and are enabled together by a single opt-in:
@@ -101,6 +102,7 @@ Audit: [`src/lib/telemetry.js`](../src/lib/telemetry.js), [`dashboard/src/lib/an
 | **Desktop pet download** | `codex-pets.net` | The pet id you chose | Importing a pet from a link |
 | **IP check page** | `ip.net.coffee`, `claude.ai`, `1.1.1.1` | Your IP address is, by design, what these endpoints observe — that page exists to tell you how providers see your network | Opening the IP Check page |
 | **Service status page** | Provider status pages (`status.claude.com`, `status.openai.com`, `status.cursor.com`, …) | Nothing but the request itself | Opening the Service Status page |
+| **Reset Radar** | `api.tokentracker.cc` (fallback: `resetbeacon.com`, `claude-resets.com`, `antigravity-resets.com`) | Nothing but the request itself (public reset announcements) | Opening the Reset Radar page (startup prewarm is off in this fork) |
 | **Share card fonts** | `fonts.googleapis.com` | Standard web-font request; Google can see your IP address | Generating a share image |
 | **Skills catalog and downloads** | — | Nothing. Disabled in this fork; the Skills tab only manages skills already on disk | — |
 

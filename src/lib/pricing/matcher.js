@@ -152,6 +152,12 @@ function normalizeCursorModel(model) {
     return "muse-wonder-1.0";
   }
 
+  if (/^(?:cursor-)?grok-5-beta-576k(?:-(?:thinking|minimal|low|medium|high|xhigh|max))*$/.test(m)) {
+    return "grok-5-beta-576k";
+  }
+  if (/^(?:cursor-)?grok-5-beta(?:-(?:thinking|minimal|low|medium|high|xhigh|max))*$/.test(m)) {
+    return "grok-5-beta";
+  }
   if (/^(?:cursor-)?grok-4[.-]7(?:-|$)/.test(m)) {
     return isFast ? "cursor-grok-4.7-fast" : "cursor-grok-4.7";
   }
@@ -327,7 +333,7 @@ function lookupContainedExactCaseInsensitive(table, model) {
   const lower = model.toLowerCase();
   const keys = Object.keys(table).sort((a, b) => b.length - a.length);
   for (const key of keys) {
-    if (key === "step-5" || key === "step-5-preview") continue;
+    if (key === "step-5" || key === "step-5-preview" || key === "arka-1.3-max" || key === "arka-1.2-max") continue;
     const start = lower.indexOf(key.toLowerCase());
     if (start < 0) continue;
     // A model generation must not match a later numeric version (Opus 5.5
@@ -366,7 +372,7 @@ function explicitModelProvider(model) {
     || (prefixes.length && !MODEL_ROUTERS.has(prefixes.at(-1)) ? prefixes.at(-1) : null);
 }
 
-function lookupPricing(model, { curated, litellm, source } = {}) {
+function lookupPricingInternal(model, { curated, litellm, source } = {}, arkaContext = null) {
   if (!model || typeof model !== "string") {
     return { hit: false, source: "empty", value: null };
   }
@@ -418,6 +424,81 @@ function lookupPricing(model, { curated, litellm, source } = {}) {
     if (sourceValue) {
       return { hit: true, source: "curated:source-exact", value: sourceValue };
     }
+  }
+
+  // BuildItOmi Arka, verified 2027-01-01: https://arka.builditomi.com/billing
+  // and https://arka.builditomi.com/docs. "arka" names the newest version.
+  if (typeof model === "string" && model.toLowerCase().includes("arka")) {
+    const rawArka = model.toLowerCase().trim();
+    const arkaParts = rawArka.split("/");
+    let arkaBase = arkaParts[arkaParts.length - 1].trim().replace(/\s+/g, "-");
+    if (typeof source === "string" && source.toLowerCase() === "antigravity" && /^antigravity-arka(?:$|[-_: ])/.test(arkaBase)) {
+      arkaBase = arkaBase.slice("antigravity-".length);
+    }
+    if (/^arka(?:$|[-_: ])/.test(arkaBase)) {
+      const arkaAlias = /^(arka(?:-1[.-]3-max|-1[.-]2(?:-max)?|-1[.-]1)?)(?:-(?:thinking|minimal|low|medium|high|xhigh|max))*$/.exec(arkaBase);
+      const arkaName = arkaAlias ? arkaAlias[1].replace(/^arka-1[-.]([123])/, "arka-1.$1") : "";
+      const arkaKey = arkaName === "arka" || arkaName === "arka-1.3-max" ? "arka-1.3-max"
+        : arkaName === "arka-1.1" || arkaName === "arka-1.2" || arkaName === "arka-1.2-max" ? "arka-1.2-max" : "";
+      const arkaFree =
+        /(?:^|[^a-z0-9])free(?:$|[^a-z0-9])/.test(rawArka) ||
+        /cline-(?:free|pass)[-/]/.test(rawArka) ||
+        (typeof source === "string" && ["ollama", "mlx", "lmstudio", "pi-github-copilot", "pi-copilot", "prime-agent-github-copilot", "prime-agent-copilot"].includes(source.toLowerCase()));
+      const arkaBlocked =
+        arkaFree ||
+        /(?:^|\/)(?:local|unpriced|custom|ollama|mlx|lmstudio)\//.test(arkaParts.map((part) => part.trim()).join("/")) ||
+        /(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(rawArka) ||
+        arkaParts.some((part) => !part.trim());
+      if (!arkaBlocked && arkaKey && lookupModel !== "__tokentracker_unpriced_unsloth_model__" && curated.exact?.[arkaKey]) {
+        return { hit: true, source: rawArka === arkaKey ? "curated:exact" : "curated:" + arkaKey, value: curated.exact[arkaKey] };
+      }
+      if (arkaFree) {
+        const isCline = /cline-(?:free|pass)/.test(rawArka);
+        const gateway = isCline && curated.exact?.["cline-gateway-models"];
+        return {
+          hit: true,
+          source: isCline ? "curated:cline-gateway" : "curated:free-suffix",
+          value: gateway || { input: 0, output: 0, cache_read: 0, cache_write: 0 },
+        };
+      }
+      return { hit: false, source: "miss", value: null };
+    }
+  }
+  // Source normalizers can strip decorations such as "(Free)" or a trailing
+  // slash. Only the raw-id check above may assign an Arka list price.
+  if (typeof model === "string" && model.toLowerCase().includes("arka")) {
+    const normalizedArka = String(lookupModel || "").toLowerCase();
+    if (/(?:^|[^a-z0-9])arka(?:$|[^a-z0-9])/.test(normalizedArka) ||
+        /(?:^|\/)arka(?:$|[-_: ])/.test(model.toLowerCase().trim())) {
+      if (arkaContext) {
+        arkaContext.fallback = true;
+        arkaContext.normalized = normalizedArka;
+      }
+      if (curated?.exact) {
+        const { "arka-1.3-max": arka13, "arka-1.2-max": arka12, ...exact } = curated.exact;
+        curated = { ...curated, exact };
+      }
+    }
+  }
+  // Only raw official aliases receive the schedule. Other variants must keep
+  // their existing exact/catalog/fuzzy lookup, including source-specific zeros.
+  const rawHy4 = model.trim().toLowerCase();
+  const officialHy4 = /(?:^|\/)hy4(?:-agent)?$/.test(rawHy4) &&
+    !/(?:^|\/)(?:local|unpriced|custom|cline-free|cline-pass|free)\//.test(rawHy4) &&
+    !rawHy4.includes("cline-free/") && !rawHy4.includes("cline-pass/") &&
+    !rawHasDelivery;
+  if (officialHy4 && curated.exact?.hy4) {
+    // A provider's explicitly different catalog rate must not be discounted.
+    const catalog = lookupExactCaseInsensitive(litellm, model.trim());
+    if (catalog && rawHy4.includes("/")) return { hit: true, source: "litellm:exact", value: catalog };
+    return { hit: true, source: "curated:hy4", value: curated.exact.hy4 };
+  }
+  if (rawHy4.includes("hy4") && curated.exact?.hy4) {
+    // Hide the new scheduled keys from generic matching: normalizers can turn
+    // hy4-thinking into hy4, and contained matching can capture hy4-latest.
+    // The existing hy4 -> hy4-preview fuzzy rule retains the prior list rate.
+    const { hy4, "hy4-agent": hy4Agent, ...exact } = curated.exact;
+    curated = { ...curated, exact };
   }
 
   // Source normalizers (antigravity, cursor) strip unsupported effort suffixes
@@ -677,6 +758,50 @@ function lookupPricing(model, { curated, litellm, source } = {}) {
         return {
           hit: true,
           source: clineRoute ? "curated:cline-gateway" : "curated:free-suffix",
+          value: gateway || { input: 0, output: 0, cache_read: 0, cache_write: 0 },
+        };
+      }
+      return { hit: false, source: "miss", value: null };
+    }
+  }
+  // xAI / Grok Build Grok 5 Beta (standard <256k: $1/$0.10/$3, long-context
+  // 576k >=256k: $2/$0.20/$6; 50% off list during beta, verified 2027-01-01).
+  // Keyed on the raw id before exact/LiteLLM lookups so provider prefixes,
+  // display names ("Grok 5 Beta" / "Grok 5 Beta 576k"), and effort suffixes
+  // resolve cleanly, stale LiteLLM entries cannot override them, and
+  // unpublished SKUs (-fast, -preview, grok-5-betamax), -free, Batch/Flex,
+  // Cline free/pass gateways, and local routes never inherit beta rates.
+  {
+    const rawGrok5Id = String(model).toLowerCase().trim();
+    const foldedGrok5Id = rawGrok5Id.replace(/[^a-z0-9.]+/g, "-").replace(/^-+|-+$/g, "");
+    const grok5Sku = foldedGrok5Id.match(
+      /(?:^|[^a-z0-9])grok-5-beta(-576k)?(.*)$/,
+    );
+    if (grok5Sku) {
+      const key = grok5Sku[1] ? "grok-5-beta-576k" : "grok-5-beta";
+      const suffix = (grok5Sku[2] || "").replace(/-+$/, "");
+      const allowed = /^(?:-(?:thinking|minimal|low|medium|high|xhigh|max))*$/;
+      const isClineFree =
+        /(?:^|\/)cline-(?:free|pass)\//.test(rawGrok5Id) ||
+        /(?:^|[^a-z0-9])cline-(?:free|pass)[-/]/.test(foldedGrok5Id);
+      const isFree =
+        isClineFree ||
+        /(?:^|-)free(?:-|$)/.test(suffix) ||
+        rawGrok5Id.endsWith("-free") ||
+        rawGrok5Id.endsWith(":free");
+      const blockedRoute =
+        isFree ||
+        /^(?:local|unpriced)\//.test(rawGrok5Id) ||
+        /(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(rawGrok5Id);
+      if (!blockedRoute && allowed.test(suffix) && curated.exact?.[key]) {
+        const exactSource = rawGrok5Id === key ? "curated:exact" : `curated:${key}`;
+        return { hit: true, source: exactSource, value: curated.exact[key] };
+      }
+      if (isFree) {
+        const gateway = isClineFree && curated.exact?.["cline-gateway-models"];
+        return {
+          hit: true,
+          source: isClineFree ? "curated:cline-gateway" : "curated:free-suffix",
           value: gateway || { input: 0, output: 0, cache_read: 0, cache_write: 0 },
         };
       }
@@ -1146,6 +1271,34 @@ function lookupPricing(model, { curated, litellm, source } = {}) {
     }
   }
 
+  return { hit: false, source: "miss", value: null };
+}
+
+function lookupPricing(model, options = {}) {
+  const context = { fallback: false, normalized: "" };
+  const result = lookupPricingInternal(model, options, context);
+  if (!context.fallback) return result;
+
+  const raw = model.toLowerCase().trim();
+  const segments = raw.split("/").filter((part) => /[a-z0-9]/.test(part.replace(/\([^)]*\)/g, " ")));
+  const finalSegment = (segments[segments.length - 1] || "").replace(/\([^)]*\)/g, " ").trim();
+  const arkaToken = /(?:^|[^a-z0-9])arka(?:$|[^a-z0-9])/;
+  const arkaRates = [
+    options?.curated?.exact?.["arka-1.3-max"],
+    options?.curated?.exact?.["arka-1.2-max"],
+  ].filter(Boolean);
+  const routedArka = segments.slice(0, -1).some((part) => /^arka(?:-1[.-](?:3-max|2(?:-max)?|1))?$/.test(part.trim())) &&
+    /^(?:thinking|minimal|low|medium|high|xhigh|max|free|batch|flex)(?:$|[-_: ])/.test(finalSegment);
+
+  // Only an Arka result or an Arka model identity is restricted here; other
+  // models retain their prices even when a provider or label mentions Arka.
+  if (!arkaRates.includes(result.value) && finalSegment &&
+      !arkaToken.test(finalSegment) && !routedArka) {
+    return result;
+  }
+  if (/(?:^|[^a-z0-9])free(?:$|[^a-z0-9])/.test(raw)) {
+    return { hit: true, source: "curated:free-suffix", value: { input: 0, output: 0, cache_read: 0, cache_write: 0 } };
+  }
   return { hit: false, source: "miss", value: null };
 }
 

@@ -418,6 +418,14 @@ const MODEL_PRICING: Record<string, { input: number; output: number; cache_read:
   "grok-4.7": { input: 2, output: 6, cache_read: 0.5, cache_write: 0 },
   "grok-4.7-latest": { input: 2, output: 6, cache_read: 0.5, cache_write: 0 },
   "grok-4.7-build-fast": { input: 4, output: 12, cache_read: 1, cache_write: 0 },
+  // BuildItOmi Arka (verified 2027-01-01): https://arka.builditomi.com/billing.
+  // No separate cache price; cached input tokens use the input rate.
+  "arka-1.3-max": { input: 0.1, output: 0.4, cache_read: 0.1, cache_write: 0.1 },
+  "arka-1.2-max": { input: 0.1, output: 0.4, cache_read: 0.1, cache_write: 0.1 },
+  // xAI / Grok Build Grok 5 Beta (50% off list during beta, verified 2027-01-01):
+  // standard (<256k) $1/$0.10/$3, long-context 576k (>=256k) $2/$0.20/$6; no cache-write rate.
+  "grok-5-beta": { input: 1, output: 3, cache_read: 0.1, cache_write: 0 },
+  "grok-5-beta-576k": { input: 2, output: 6, cache_read: 0.2, cache_write: 0 },
   "grok-4-0709": { input: 3.00, output: 15.00, cache_read: 0.75 },
   "grok-4": { input: 3.00, output: 15.00, cache_read: 0.75 },
   "grok-4-latest": { input: 3.00, output: 15.00, cache_read: 0.75 },
@@ -449,8 +457,14 @@ const MODEL_PRICING: Record<string, { input: number; output: number; cache_read:
   // Dated preview snapshots stay unpriced (strict lookup below).
   "qwen4-max": { input: 1.5, output: 4.5, cache_read: 0.075, cache_write: 1.875 },
   "qwen4-max-preview": { input: 1.5, output: 4.5, cache_read: 0.075, cache_write: 1.875 },
+  // Official Hy4 discount ends at midnight Beijing time on 2027-04-01.
+  "hy4": { input: 0.4167, output: 1.25, cache_read: 0.020833, cache_write: 0.4167 },
+  "hy4-agent": { input: 0.4167, output: 1.25, cache_read: 0.020833, cache_write: 0.4167 },
   "hy4-preview": { input: 0.833, output: 2.5, cache_read: 0.042, cache_write: 0.833 },
   "hy4-preview-agent": { input: 0.833, output: 2.5, cache_read: 0.042, cache_write: 0.833 },
+  // Hy4.1 flash: 0.5 / 0.02 (cache hit) / 2 RMB per MTok at ~7.2 RMB/USD (TokenHub, 2026-12-30).
+  "hy4-flash": { input: 0.069, output: 0.278, cache_read: 0.00278, cache_write: 0.069 },
+  "hy4-flash-agent": { input: 0.069, output: 0.278, cache_read: 0.00278, cache_write: 0.069 },
   // ── Misc / Free ──
   "glm-4.7-free": { input: 0, output: 0, cache_read: 0 },
   "nemotron-3-super-free": { input: 0, output: 0, cache_read: 0 },
@@ -488,6 +502,8 @@ const MODEL_PRICING: Record<string, { input: number; output: number; cache_read:
   //    RMB 5/0.10/20 once the promo ends — re-verify before changing. No
   //    cache-write surcharge published, so cache_write = input. ──
   "longcat-2.0": { input: 0.278, output: 1.111, cache_read: 0.00556, cache_write: 0.278 },
+  // Meituan LongCat-2.5 official PAYG USD limited-time rate ($0.30/$0.006/$1.20, no cache-write surcharge; 2026-12-30).
+  "longcat-2.5": { input: 0.3, output: 1.2, cache_read: 0.006, cache_write: 0.3 },
   // ── StepFun Step 3.5/3.7 Flash (#283; mirrored from
   //    src/lib/pricing/curated-overrides.json). Official platform.stepfun.ai
   //    rates: 3.7-flash $0.20/$0.04(cache hit)/$1.15 per MTok in/read/out,
@@ -582,6 +598,28 @@ function normalizeIFlytekMaasModel(model: string) {
   return lower;
 }
 
+// Select the usage-time rate, or today's rate for an undated model card.
+// Match by resolved table entry so free routes and unknown variants stay zero.
+function getEffectivePricing(pricing: typeof MODEL_PRICING[string], at?: string, tier?: string) {
+  if (pricing === MODEL_PRICING.hy4 || pricing === MODEL_PRICING["hy4-agent"]) {
+    const parsed = at ? Date.parse(at) : NaN;
+    const regular = Number.isFinite(parsed) ? parsed >= Date.parse("2027-03-31T16:00:00Z")
+      : tier ? tier === "hy4_list" : Date.now() >= Date.parse("2027-03-31T16:00:00Z");
+    return regular ? { ...pricing, input: 0.833, output: 2.5, cache_read: 0.042, cache_write: 0.833 } : pricing;
+  }
+  // Google specifies the date but no timezone: assume 2027-01-01T00:00:00Z.
+  if (pricing !== MODEL_PRICING["gemini-3.6-flash"] &&
+      pricing !== MODEL_PRICING["gemini-3.7-flash"] &&
+      pricing !== MODEL_PRICING["gemini-3.8-flash"]) return pricing;
+  const parsed = at ? Date.parse(at) : NaN;
+  // Aggregation preserves the UTC price period in pricing_tier. Legacy peak
+  // rows are introductory usage; undated model cards show today's list price.
+  const regular = Number.isFinite(parsed) ? parsed >= Date.parse("2027-01-01T00:00:00Z")
+    : tier ? tier === "gemini_2027"
+    : Date.now() >= Date.parse("2027-01-01T00:00:00Z");
+  return regular ? { ...pricing, input: 1.5, output: 7.5, cache_read: 0.15 } : pricing;
+}
+
 function getModelPricing(model: string, source = "") {
   if (!model) return ZERO_PRICING;
   if (source.toLowerCase() === "workbuddy-ai" && model.trim().toLowerCase() === "auto") return ZERO_PRICING;
@@ -592,9 +630,51 @@ function getModelPricing(model: string, source = "") {
     const iFlytekMaasPricing = IFLYTEK_MAAS_MODEL_PRICING[normalized];
     if (iFlytekMaasPricing) return iFlytekMaasPricing;
   }
+  // BuildItOmi Arka, verified 2027-01-01: https://arka.builditomi.com/billing
+  // and https://arka.builditomi.com/docs. "arka" names the newest version.
+  if (typeof model === "string" && model.toLowerCase().includes("arka")) {
+    const rawArka = model.toLowerCase().trim();
+    const arkaParts = rawArka.split("/");
+    let arkaBase = arkaParts[arkaParts.length - 1].trim().replace(/\s+/g, "-");
+    if (typeof source === "string" && source.toLowerCase() === "antigravity" && /^antigravity-arka(?:$|[-_: ])/.test(arkaBase)) {
+      arkaBase = arkaBase.slice("antigravity-".length);
+    }
+    if (/^arka(?:$|[-_: ])/.test(arkaBase)) {
+      const arkaAlias = /^(arka(?:-1[.-]3-max|-1[.-]2(?:-max)?|-1[.-]1)?)(?:-(?:thinking|minimal|low|medium|high|xhigh|max))*$/.exec(arkaBase);
+      const arkaName = arkaAlias ? arkaAlias[1].replace(/^arka-1[-.]([123])/, "arka-1.$1") : "";
+      const arkaKey = arkaName === "arka" || arkaName === "arka-1.3-max" ? "arka-1.3-max"
+        : arkaName === "arka-1.1" || arkaName === "arka-1.2" || arkaName === "arka-1.2-max" ? "arka-1.2-max" : "";
+      const arkaFree =
+        /(?:^|[^a-z0-9])free(?:$|[^a-z0-9])/.test(rawArka) ||
+        /cline-(?:free|pass)[-/]/.test(rawArka) ||
+        (typeof source === "string" && ["ollama", "mlx", "lmstudio", "pi-github-copilot", "pi-copilot", "prime-agent-github-copilot", "prime-agent-copilot"].includes(source.toLowerCase()));
+      const arkaBlocked =
+        arkaFree ||
+        /(?:^|\/)(?:local|unpriced|custom|ollama|mlx|lmstudio)\//.test(arkaParts.map((part) => part.trim()).join("/")) ||
+        /(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(rawArka) ||
+        arkaParts.some((part) => !part.trim());
+      if (!arkaBlocked && arkaKey) return MODEL_PRICING[arkaKey];
+      if (arkaFree) return { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+      return ZERO_PRICING;
+    } else if (
+      /(?:^|[^a-z0-9])arka(?:$|[^a-z0-9])/.test(arkaBase) &&
+      /(?:^|[^a-z0-9])free(?:$|[^a-z0-9])/.test(rawArka)
+    ) {
+      return { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+    }
+  }
   const exact = MODEL_PRICING[model];
   if (exact) return exact;
   const lower = model.toLowerCase();
+  // Apply the schedule only to official aliases. All other Hy4 names keep
+  // the existing free/delivery guards and Preview-rate family fallback below.
+  const rawHy4 = model.trim().toLowerCase();
+  if (/(?:^|\/)hy4(?:-agent)?$/.test(rawHy4) &&
+      !/(?:^|\/)(?:local|unpriced|custom|cline-free|cline-pass|free)\//.test(rawHy4) &&
+      !lower.includes("cline-free/") && !lower.includes("cline-pass/") &&
+      !/(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(rawHy4)) {
+    return MODEL_PRICING.hy4;
+  }
   // Kimi K3.2 Flash (kimi-k3.2-flash / Kimi Code k3.2-flash) and the OpenAI
   // Cyber models (gpt-6.2-cyber, gpt-6-cyber, gpt-5.6-cyber), official rates
   // verified 2026-12-22. Same raw-id rule as the local matcher. Without it
@@ -629,6 +709,34 @@ function getModelPricing(model: string, source = "") {
         /(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(rawNewId) ||
         rawNewId.endsWith("-free") ||
         rawNewId.endsWith(":free");
+      if (blockedRoute || !allowed.test(suffix)) return ZERO_PRICING;
+      return MODEL_PRICING[key];
+    }
+  }
+  // xAI / Grok Build Grok 5 Beta (50% off list during beta, verified 2027-01-01):
+  // standard (<256k) $1/$0.10/$3, long-context 576k (>=256k) $2/$0.20/$6.
+  // Strict raw-id check mirrors matcher.js: allows provider prefixes, display
+  // names ("Grok 5 Beta" / "Grok 5 Beta 576k"), and effort suffixes while
+  // keeping unpublished SKUs (-fast, -preview, grok-5-betamax), -free,
+  // Batch/Flex, Cline free/pass gateways, and local routes at zero.
+  {
+    const rawGrok5Id = model.toLowerCase().trim();
+    const foldedGrok5Id = rawGrok5Id.replace(/[^a-z0-9.]+/g, "-").replace(/^-+|-+$/g, "");
+    const grok5Sku = foldedGrok5Id.match(
+      /(?:^|[^a-z0-9])grok-5-beta(-576k)?(.*)$/,
+    );
+    if (grok5Sku) {
+      const key = grok5Sku[1] ? "grok-5-beta-576k" : "grok-5-beta";
+      const suffix = (grok5Sku[2] || "").replace(/-+$/, "");
+      const allowed = /^(?:-(?:thinking|minimal|low|medium|high|xhigh|max))*$/;
+      const blockedRoute =
+        /^(?:local|unpriced)\//.test(rawGrok5Id) ||
+        /(?:^|\/)cline-(?:free|pass)\//.test(rawGrok5Id) ||
+        /(?:^|[^a-z0-9])cline-(?:free|pass)[-/]/.test(lower) ||
+        /(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(rawGrok5Id) ||
+        /(?:^|-)free(?:-|$)/.test(suffix) ||
+        rawGrok5Id.endsWith("-free") ||
+        rawGrok5Id.endsWith(":free");
       if (blockedRoute || !allowed.test(suffix)) return ZERO_PRICING;
       return MODEL_PRICING[key];
     }
@@ -939,6 +1047,7 @@ function getModelPricing(model: string, source = "") {
   if (/(?:^|\/)qwen3[.-]8-max(?:-0902|-\d{4}-\d{2}-\d{2})?$/.test(lower.trim())) return MODEL_PRICING["qwen3.8-max"];
   if (/(?:^|\/)qwen4-max-preview$/.test(lower.trim())) return MODEL_PRICING["qwen4-max-preview"];
   if (/(?:^|\/)qwen4-max(?:-\d{4}-\d{2}-\d{2})?$/.test(lower.trim())) return MODEL_PRICING["qwen4-max"];
+  if (lower.includes("hy4-flash")) return MODEL_PRICING["hy4-flash"];
   if (lower.includes("hy4")) return MODEL_PRICING["hy4-preview"];
   if (lower.includes("composer-2.5") && lower.includes("fast")) return MODEL_PRICING["composer-2.5-fast"];
   if (lower.includes("composer-2.5")) return MODEL_PRICING["composer-2.5"];
@@ -947,6 +1056,7 @@ function getModelPricing(model: string, source = "") {
   if (lower.includes("composer-1.5")) return MODEL_PRICING["composer-1.5"];
   if (lower.includes("composer")) return MODEL_PRICING["composer-1"];
   if (lower.includes("fugu")) return MODEL_PRICING["sakana/fugu-ultra"];
+  if (lower.includes("longcat-2.5")) return MODEL_PRICING["longcat-2.5"];
   if (lower.includes("longcat")) return MODEL_PRICING["longcat-2.0"];
   // StepFun ordering: dated snapshots (step-3.5-flash-2603) hit the specific
   // matchers; bare "stepfun" (e.g. openrouter stepfun/…) falls back to 3.7.
@@ -959,8 +1069,9 @@ function getModelPricing(model: string, source = "") {
   return ZERO_PRICING;
 }
 
-function getRowPricing(row: { model?: string; source?: string; hour_start?: string; pricing_tier?: string }) {
-  const pricing = getModelPricing(row.model || "", row.source);
+function getRowPricing(row: { model?: string; source?: string; hour_start?: string; timestamp?: string; pricing_tier?: string }) {
+  // Undated usage is legacy history, even after the wall clock crosses 2027.
+  const pricing = getEffectivePricing(getModelPricing(row.model || "", row.source), row.hour_start || row.timestamp, row.pricing_tier || "peak");
   if ((row.source || "").toLowerCase() === "acode") return pricing;
   const lower = String(row.model || "").toLowerCase();
   if (

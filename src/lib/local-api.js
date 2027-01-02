@@ -5210,7 +5210,8 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
             // Join raw per-skill aggregates against installed skills so we can
             // separate user-installed skills (where "dead weight" = unused) from
             // Claude Code built-in tools (bash/agent/…), which dominate the logs
-            // and are NOT uninstallable. Cost is priced per-model (source=claude).
+            // and are NOT uninstallable. Price each dated model group before
+            // summing so historical invocations retain their effective rates.
             const installed = skills.listInstalledSkills();
             const skillDirectoryLeaf = (value) =>
               String(value || "").replace(/\\/g, "/").split("/").filter(Boolean).pop()?.trim().toLowerCase() || "";
@@ -5246,8 +5247,8 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
             const usedSkillIds = new Set();
             const priced = usage.skills.map((entry) => {
               let cost = 0;
-              for (const [model, tokens] of Object.entries(entry.models || {})) {
-                cost += computeRowCost({ ...tokens, model, source: "claude" });
+              for (const group of entry.usageGroups) {
+                cost += computeRowCost({ ...group, source: "claude" });
               }
               const match = findInstalledSkill(entry.skill);
               if (match?.id) usedSkillIds.add(match.id);
@@ -5451,6 +5452,78 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       return true;
     }
 
+    // --- reset-radar ---
+    if (p === "/functions/tokentracker-reset-radar") {
+      const method = String(req.method || "GET").toUpperCase();
+      if (method !== "GET" && method !== "HEAD") {
+        res.setHeader("Allow", "GET, HEAD");
+        json(res, { error: "Method Not Allowed" }, 405);
+        return true;
+      }
+      const { getLocalResetRadar } = require("./reset-radar");
+      const {
+        getUsageLimits,
+        publicUsageLimitsSnapshot,
+        USAGE_LIMITS_PROVIDER_IDS,
+      } = require("./usage-limits");
+      try {
+        const refreshParam = url.searchParams.get("refresh");
+        const forceRefresh = refreshParam === "1" || refreshParam === "true";
+        const radarProviders = new Set(["codex", "claude", "antigravity"]);
+        const hiddenProviders = USAGE_LIMITS_PROVIDER_IDS.filter(
+          (id) => !radarProviders.has(id),
+        );
+
+        // Best-effort read of local cached limits (scoped strictly to the three
+        // radar providers) with a tight 250ms budget so cold quota fetches
+        // never stall Reset Radar or fan out across 20+ unrelated providers.
+        let timer = null;
+        let currentLimits = null;
+        try {
+          currentLimits = await Promise.race([
+            getUsageLimits({
+              home: os.homedir(),
+              trackerDir: trackerDataDir,
+              env: process.env,
+              platform: process.platform,
+              forceRefresh: false,
+              devinEnabled: false,
+              allowCustomCredits: false,
+              hiddenProviders,
+            })
+              .then((limitsData) => publicUsageLimitsSnapshot(limitsData))
+              .catch(() => null),
+            new Promise((resolve) => {
+              timer = setTimeout(() => resolve(null), 250);
+              timer.unref?.();
+            }),
+          ]);
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+
+        const radar = await getLocalResetRadar({
+          trackerDir: trackerDataDir,
+          currentLimits,
+          forceRefresh,
+        });
+        if (method === "HEAD") {
+          const payloadBytes = Buffer.byteLength(JSON.stringify(radar));
+          res.writeHead(200, {
+            "Content-Type": "application/json",
+            "Content-Length": payloadBytes,
+            "Cache-Control": "no-store",
+          });
+          res.end();
+        } else {
+          json(res, radar);
+        }
+      } catch (e) {
+        json(res, { error: e?.message || "Unknown error" }, 500);
+      }
+      return true;
+    }
+
     return false;
   }
 
@@ -5460,6 +5533,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
   handleLocalApi.hasLocalAuthToken = hasLocalAuthToken;
 
   handleLocalApi.warmSessionsCache = async () => {
+    // Reset Radar is fetched only when /reset-radar is opened, never on server startup.
     try {
       const sessionAnalytics = require("./session-analytics");
       const { listSessionsForBrowser, resolveSessionSidecarPath } = sessionAnalytics;

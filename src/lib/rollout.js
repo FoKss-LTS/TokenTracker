@@ -204,10 +204,16 @@ function isRolloutFileName(name) {
 // them as content-addressed snapshots — one parse per (inode, size) version —
 // reusing the DSH session's zstd machinery (built-in zlib first,
 // `@mongodb-js/zstd` fallback) including its multi-frame handling. Returns
-// null for a missing/non-file path; an empty archive yields no lines (the
+// null for a missing/non-file path; an empty archive yields no records (the
 // same outcome as an empty uncompressed rollout).
+//
+// `records()` yields `{ line, terminated }`. An archive whose text fits in
+// CODEX_ROLLOUT_TEXT_MAX_BYTES is decoded in one go. A larger one is decoded
+// piece by piece, so only one line at a time is held as text.
 const CODEX_ROLLOUT_COMPRESSED_PATTERN = /^rollout-.*\.jsonl\.zstd?$/;
 const CODEX_ROLLOUT_TEXT_MAX_BYTES = 256 * 1024 * 1024;
+// Bounds the work a decompression bomb can cause; memory is bounded per line.
+const CODEX_ROLLOUT_STREAM_MAX_BYTES = 8 * 1024 * 1024 * 1024;
 
 function isCompressedRolloutFileName(name) {
   return typeof name === "string" && CODEX_ROLLOUT_COMPRESSED_PATTERN.test(name);
@@ -218,7 +224,42 @@ function isCompressedRolloutPath(filePath) {
   return isCompressedRolloutFileName(path.basename(filePath));
 }
 
-async function readCodexRolloutSnapshot(filePath, { maxOutputBytes = CODEX_ROLLOUT_TEXT_MAX_BYTES } = {}) {
+// Built-in zstd only (Node 22.15+): `@mongodb-js/zstd` has no streaming API, so
+// Node 20 installs keep the one-go limit.
+function canStreamZstd() {
+  return typeof require("node:zlib").createZstdDecompress === "function";
+}
+
+async function* streamCodexArchiveBytes(data, frameRanges) {
+  const zlib = require("node:zlib");
+  let total = 0;
+  for (const frame of frameRanges) {
+    const decoder = zlib.createZstdDecompress();
+    decoder.end(data.subarray(frame.start, frame.end));
+    for await (const chunk of decoder) {
+      total += chunk.length;
+      if (total > CODEX_ROLLOUT_STREAM_MAX_BYTES) {
+        throw new Error(`Codex archive exceeds ${CODEX_ROLLOUT_STREAM_MAX_BYTES} decompressed bytes`);
+      }
+      yield chunk;
+    }
+  }
+}
+
+async function* streamCodexArchiveRecords(data, frameRanges) {
+  for await (const { line, terminated, oversized } of physicalJsonlRecords(
+    streamCodexArchiveBytes(data, frameRanges),
+    { maxRecordBytes: CODEX_ROLLOUT_TEXT_MAX_BYTES },
+  )) {
+    if (oversized) throw new Error(`Codex archive line exceeds ${CODEX_ROLLOUT_TEXT_MAX_BYTES} bytes`);
+    yield { line, terminated };
+  }
+}
+
+async function readCodexRolloutSnapshot(
+  filePath,
+  { maxOutputBytes = CODEX_ROLLOUT_TEXT_MAX_BYTES, streamLarge = true } = {},
+) {
   const handle = await fs.open(filePath, "r").catch(() => null);
   if (!handle) return null;
   try {
@@ -240,10 +281,19 @@ async function readCodexRolloutSnapshot(filePath, { maxOutputBytes = CODEX_ROLLO
       mtimeMs: Number.isFinite(initialStat.mtimeMs) ? initialStat.mtimeMs : 0,
       inode: initialStat.ino || 0,
     };
-    if (data.length === 0) return { ...metadata, unchanged: false, lines: [] };
+    if (data.length === 0) return { ...metadata, unchanged: false, records: async function* () {} };
     let decoded;
     try {
-      const inspected = inspectDshZstdFrames(data, outputLimit);
+      const streams = streamLarge && canStreamZstd();
+      const inspected = inspectDshZstdFrames(data, streams ? CODEX_ROLLOUT_STREAM_MAX_BYTES : outputLimit);
+      if (streams && inspected.maxTotalContentBytes > outputLimit) {
+        const records = () => streamCodexArchiveRecords(data, inspected.frameRanges);
+        // Read it to the end once before handing it out: a caller must not
+        // count half of an archive that turns out to be damaged further on.
+        // Later passes read the same bytes in memory, not the file again.
+        for await (const _record of records());
+        return { ...metadata, unchanged: false, records };
+      }
       decoded = await decodeDshZstd(data, { maxOutputBytes: outputLimit, inspected });
     } catch (_error) {
       // Malformed / truncated / oversized archives must not abort the rest of
@@ -260,7 +310,16 @@ async function readCodexRolloutSnapshot(filePath, { maxOutputBytes = CODEX_ROLLO
     } catch (_error) {
       return null;
     }
-    return { ...metadata, unchanged: false, lines: text.length > 0 ? text.split("\n") : [] };
+    const lines = text.length > 0 ? text.split("\n") : [];
+    return {
+      ...metadata,
+      unchanged: false,
+      records: async function* () {
+        for (let index = 0; index < lines.length; index += 1) {
+          yield { line: lines[index], terminated: index + 1 < lines.length };
+        }
+      },
+    };
   } finally {
     await handle.close().catch(() => {});
   }
@@ -2701,11 +2760,9 @@ async function parseRolloutFile({
     // counters stay at the snapshot's compressed size so the cursor records
     // (inode, size) identity, not decompressed progress.
     const records = (async function* snapshotRecords() {
-      for (let index = 0; index < snapshot.lines.length; index += 1) {
-        const raw = snapshot.lines[index];
-        const terminated = index + 1 < snapshot.lines.length || raw.endsWith("\n");
+      for await (const { line, terminated } of snapshot.records()) {
         yield {
-          line: terminated ? raw : `${raw}`,
+          line,
           physicalBytes: 0,
           terminated,
           utf8Valid: true,
@@ -3249,8 +3306,7 @@ async function scanRolloutProjectFileContexts({
       };
     }
     let currentCwd = null;
-    for (const raw of snapshot.lines) {
-      const line = typeof raw === "string" ? raw : "";
+    for await (const { line } of snapshot.records()) {
       if (
         !line ||
         !(
@@ -18700,6 +18756,37 @@ function readPiMessageEntry(entry) {
   };
 }
 
+// Model calls pi makes outside an assistant message: compaction, branch
+// summaries and `usage` entries (cache warming, extensions). Only `usage`
+// entries name their model. Returns null when the entry reports no such usage.
+function readPiSideUsage(entry) {
+  let side = null;
+  if (entry?.type === "compaction" || entry?.type === "branch_summary") {
+    side = { usage: entry.usage };
+  } else if (entry?.type === "usage" && entry.kind !== "subagent") {
+    // pi-subagents repeats a child's usage here under this kind, and the child
+    // transcript is already counted.
+    side = { provider: entry.provider, model: entry.model, usage: entry.usage };
+  }
+  return side?.usage && typeof side.usage === "object" ? side : null;
+}
+
+// The model and provider a session is on after this entry, or null when the
+// entry does not say. Usage that names no model is attributed to it.
+function piRouteFromEntry(entry) {
+  const at = entry?.type === "model_change"
+    ? { provider: entry.provider, model: entry.modelId || entry.model }
+    : entry?.type === "message" && entry.message?.role === "assistant" ? entry.message : null;
+  return typeof at?.model === "string" && at.model.trim() ? { provider: at.provider, model: at.model } : null;
+}
+
+function readPiSessionEntry(entry) {
+  const side = readPiSideUsage(entry);
+  return side
+    ? { id: typeof entry.id === "string" && entry.id ? entry.id : null, message: side, timestamp: entry.timestamp, side: true }
+    : readPiMessageEntry(entry);
+}
+
 function piCreationTime(stat) {
   // Some filesystems report ctime as birthtime. Appends change ctime.
   return stat.birthtimeMs > 0 && Number.isFinite(stat.ctimeMs) && stat.birthtimeMs !== stat.ctimeMs
@@ -18823,7 +18910,7 @@ async function recoverPiFileMessageIds(handle, stat, previous, readEntry) {
   // only the previous reader's known IDs can establish a retained record.
   const shrank = stat.size < priorSize;
   for await (const { line } of piSessionRecords(handle, 0, prefixSize)) {
-    const record = readPiUsageRecord(line, readEntry);
+    const record = readPiUsageRecord(parsePiLine(line), readEntry);
     if (record && (!shrank || legacySeenIds?.has(record.id))) ids.add(record.id);
   }
   // Older Pi builds could count a valid final JSON record before its newline
@@ -18832,7 +18919,7 @@ async function recoverPiFileMessageIds(handle, stat, previous, readEntry) {
   if (legacySeenIds?.size && priorSize < stat.size && entry.mtimeMs === stat.mtimeMs) {
     for await (const { line, terminated } of piSessionRecords(handle, priorSize, stat.size)) {
       if (!terminated) {
-        const record = readPiUsageRecord(line, readEntry);
+        const record = readPiUsageRecord(parsePiLine(line), readEntry);
         if (record && legacySeenIds.has(record.id)) ids.add(record.id);
       }
       break;
@@ -18873,13 +18960,15 @@ async function readPiSessionPrefixHash(handle, stat) {
   return size === limit ? crypto.createHash("sha256").update(buffer).digest("hex") : null;
 }
 
-function readPiUsageRecord(line, readEntry) {
+function parsePiLine(line) {
   if (!line) return null;
-  let entry;
-  try { entry = JSON.parse(line); } catch { return null; }
+  try { return JSON.parse(line); } catch { return null; }
+}
+
+function readPiUsageRecord(entry, readEntry) {
   const record = readEntry(entry);
   const message = record?.message;
-  return record?.id && message?.role === "assistant" && message.usage && typeof message.usage === "object"
+  return record?.id && (record.side || message?.role === "assistant") && message.usage && typeof message.usage === "object"
     ? record
     : null;
 }
@@ -18915,9 +19004,17 @@ function piUsageDelta(record, { fallbackModel, separateReasoning, sourceForProvi
       output_tokens: output,
       reasoning_output_tokens: reasoningTokens,
       total_tokens: totalTokens,
-      conversation_count: 1,
+      conversation_count: record.side ? 0 : 1,
     },
   };
+}
+
+async function readPiRouteBefore(handle, end) {
+  let route = null;
+  for await (const { line } of piSessionRecords(handle, 0, end)) {
+    route = piRouteFromEntry(parsePiLine(line)) || route;
+  }
+  return route;
 }
 
 async function readPiFileProjectContext(handle, size, resolveProject) {
@@ -18968,15 +19065,23 @@ async function scanPiSessionFile({
         if (!resolveProject || (project?.context?.projectKey && project?.context?.projectRef)) {
           const replayIds = previous ? new Set(priorIds) : null;
           let scanned = startOffset;
+          let route;
           for await (const { line, physicalBytes, terminated } of piSessionRecords(handle, startOffset, stat.size)) {
             scanned += physicalBytes;
             // A valid final record can be counted before its newline arrives.
             // Keep that fragment outside the byte cursor for the next read.
             if (terminated) size = scanned;
-            const record = readPiUsageRecord(line, readEntry);
+            const entry = parsePiLine(line);
+            route = piRouteFromEntry(entry) || route;
+            const record = readPiUsageRecord(entry, readEntry);
             if (!record || replayIds?.has(record.id)) continue;
             replayIds?.add(record.id);
             if (seenIds.has(record.id) || records.has(record.id)) continue;
+            if (record.side && !record.message.model) {
+              // The last sync may have stopped between the turn and this entry.
+              if (route === undefined) route = await readPiRouteBefore(handle, startOffset);
+              Object.assign(record.message, route);
+            }
             records.set(record.id, piUsageDelta(record, usageOptions));
           }
           if (replayIds) messageIds = [...replayIds];
@@ -19366,6 +19471,7 @@ async function parsePiIncremental(options = {}) {
     resolveSessionFiles: resolvePiSessionFiles,
     resolveDefaultModel: resolvePiDefaultModel,
     sourceForProvider: piSourceForProvider,
+    readEntry: readPiSessionEntry,
   });
 }
 
@@ -30309,6 +30415,8 @@ module.exports = {
   parsePiIncremental,
   piAgentDirCollidesWithOmp,
   piSourceForProvider,
+  readPiSideUsage,
+  piRouteFromEntry,
   omoAgentDirCollidesWithOmp,
   resolvePrimeAgentHome,
   resolvePrimeAgentDir,
