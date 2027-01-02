@@ -1,7 +1,8 @@
-// LiteLLM data loader: 24h disk cache + bundled seed snapshot fallback.
-// Fetches from upstream once when cache is missing or stale, then keeps a
-// per-process in-memory map. fetchModelPricing() is async; subsequent reads
-// (lookupPricing in matcher.js) operate on the in-memory map synchronously.
+// LiteLLM data loader: disk cache + bundled seed snapshot fallback.
+// Automatic loads stay offline; upstream fetches run only when explicitly
+// requested with allowRemote: true (e.g. the manual Settings button).
+// Keeps a per-process in-memory map so subsequent reads (lookupPricing in
+// matcher.js) operate synchronously.
 
 const fs = require("node:fs");
 const fsp = require("node:fs/promises");
@@ -52,8 +53,25 @@ async function loadSeedSnapshot() {
   }
 }
 
-async function fetchUpstream() {
-  throw new Error("Remote LiteLLM pricing refresh is disabled in this fork");
+async function fetchUpstream({
+  url = LITELLM_PRICING_URL,
+  timeoutMs = DEFAULT_FETCH_TIMEOUT_MS,
+  allowRemote = false,
+} = {}) {
+  if (allowRemote !== true) {
+    throw new Error("Remote LiteLLM pricing refresh is disabled unless manually requested");
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: ctrl.signal });
+    if (!res.ok) {
+      throw new Error(`LiteLLM fetch failed: HTTP ${res.status} ${res.statusText}`);
+    }
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 const RATE_FIELDS = ["input_cost_per_token", "output_cost_per_token", "cache_read_input_token_cost", "cache_creation_input_token_cost"];
@@ -100,28 +118,30 @@ async function writeCache(cachePath, data) {
       kept++;
     }
   }
+  const cachedAt = new Date().toISOString();
   const payload = {
     _meta: {
       source: LITELLM_PRICING_URL,
-      cached_at: new Date().toISOString(),
+      cached_at: cachedAt,
       kept_models: kept,
     },
     ...slim,
   };
   await writeFileAtomic(cachePath, JSON.stringify(payload) + "\n", { mode: 0o600 });
-  return slim;
+  return { data: slim, cachedAt };
 }
 
 // Public: load LiteLLM data into memory. Resolution chain:
 //   1. disk cache (if mtime < ttl)
-//   2. fetch upstream + write disk cache
-//   3. stale disk cache (network failed)
+//   2. fetch upstream + write disk cache (only when allowRemote === true or a caller injects fetchImpl)
+//   3. stale disk cache (network failed / offline)
 //   4. bundled seed snapshot (fresh install / offline)
 async function loadLitellmData({
   cachePath,
   ttlMs = DEFAULT_TTL_MS,
   fetchTimeoutMs = DEFAULT_FETCH_TIMEOUT_MS,
   fetchImpl = fetchUpstream,
+  allowRemote = false,
   url = LITELLM_PRICING_URL,
   logger = null,
 } = {}) {
@@ -137,22 +157,27 @@ async function loadLitellmData({
   if (isFresh(stat, ttlMs)) {
     try {
       const data = await readJsonAsync(cachePath);
+      const cachedAt = typeof data?._meta?.cached_at === "string"
+        ? data._meta.cached_at
+        : new Date(stat.mtimeMs).toISOString();
       delete data._meta;
       validateCatalog(data);
-      return { data, source: "disk-cache" };
+      return { data, source: "disk-cache", cachedAt };
     } catch (e) {
       log("warn", `[pricing] disk cache unreadable: ${e?.message || e}`);
     }
   }
 
-  // 2. Fetch upstream (disabled in this fork unless a caller injects a custom fetchImpl)
-  if (fetchImpl !== fetchUpstream) {
+  // 2. Fetch upstream (disabled by default; runs only when allowRemote === true or a custom fetchImpl is injected)
+  let upstreamError = null;
+  if (fetchImpl !== fetchUpstream || allowRemote === true) {
     try {
-      const upstream = await fetchImpl({ url, timeoutMs: fetchTimeoutMs });
-      const slim = await writeCache(cachePath, upstream);
-      return { data: slim, source: "upstream" };
+      const upstream = await fetchImpl({ url, timeoutMs: fetchTimeoutMs, allowRemote });
+      const { data: slim, cachedAt } = await writeCache(cachePath, upstream);
+      return { data: slim, source: "upstream", cachedAt };
     } catch (e) {
-      log("warn", `[pricing] upstream fetch failed: ${e?.message || e}`);
+      upstreamError = e?.message || String(e);
+      log("warn", `[pricing] upstream fetch failed: ${upstreamError}`);
     }
   }
 
@@ -160,10 +185,18 @@ async function loadLitellmData({
   if (stat) {
     try {
       const data = await readJsonAsync(cachePath);
+      const cachedAt = typeof data?._meta?.cached_at === "string"
+        ? data._meta.cached_at
+        : new Date(stat.mtimeMs).toISOString();
       delete data._meta;
       validateCatalog(data);
       log("warn", "[pricing] using stale disk cache");
-      return { data, source: "stale-cache" };
+      return {
+        data,
+        source: "stale-cache",
+        cachedAt,
+        ...(upstreamError ? { error: upstreamError } : {}),
+      };
     } catch (e) {
       log("warn", `[pricing] stale cache unreadable: ${e?.message || e}`);
     }
@@ -171,8 +204,16 @@ async function loadLitellmData({
 
   // 4. Bundled seed snapshot
   const seed = await loadSeedSnapshot();
+  const cachedAt = typeof seed?._meta?.generated_at === "string"
+    ? seed._meta.generated_at
+    : (typeof seed?._meta?.cached_at === "string" ? seed._meta.cached_at : null);
   delete seed._meta;
-  return { data: seed, source: "seed-snapshot" };
+  return {
+    data: seed,
+    source: "seed-snapshot",
+    cachedAt,
+    ...(upstreamError ? { error: upstreamError } : {}),
+  };
 }
 
 module.exports = {

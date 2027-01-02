@@ -9,6 +9,10 @@ import { copy } from "../../lib/copy";
 vi.mock("../../lib/local-usage-transfer", () => ({ localUsageAction: vi.fn(), readLocalUsageDevices: vi.fn(),
   LOCAL_USAGE_CHANGED_EVENT: "local-usage-changed", LOCAL_USAGE_MAX_BYTES: 5 * 1024 * 1024 }));
 vi.mock("../../lib/native-bridge", () => ({ saveLocalUsageExport: vi.fn() }));
+vi.mock("../../lib/local-pricing", () => ({
+  readLocalPricingStatus: vi.fn().mockResolvedValue({ ok: true, source: "seed-snapshot", known_models: 2284, cached_at: "2026-05-26T11:12:29.761Z" }),
+  refreshLocalPricing: vi.fn(),
+}));
 const snapshot = { machine: { id: "machine-aaaa", name: "Laptop" }, sequence: 1 };
 function selectFile(contents = JSON.stringify(snapshot)) {
   const file = new File([contents], "usage.json", { type: "application/json" });

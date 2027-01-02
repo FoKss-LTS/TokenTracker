@@ -1376,7 +1376,8 @@ function localDataApiPlugin() {
         // source in dev too.
         const isRepoProviderStatusApi =
           url.pathname === "/api/deepseek-status" || url.pathname === "/api/opencode-status";
-        if (isRepoPetApi || isRepoProjectUsageApi || isRepoSessionAnalyticsApi || isRepoSkillsApi || isRepoProviderStatusApi) {
+        const isRepoPricingApi = url.pathname === "/functions/tokentracker-pricing";
+        if (isRepoPetApi || isRepoProjectUsageApi || isRepoSessionAnalyticsApi || isRepoSkillsApi || isRepoProviderStatusApi || isRepoPricingApi) {
           Promise.resolve(handleRepoLocalApi(req, res, url))
             .then((handled) => { if (!handled) next(); })
             .catch(next);

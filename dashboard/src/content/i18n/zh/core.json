@@ -1053,5 +1053,15 @@
   "limits.openkodo.setupHint.step1": "方式一 — 使用 OpenKodo CLI 登录（推荐）：在下方运行登录命令。TokenTracker 会直接复用该登录，无需重启。",
   "limits.openkodo.setupHint.step2": "或在此保存 API 密钥 — TokenTracker 仅将其用于查询用量。",
   "limits.openkodo.setupHint.snippet_login": "ok auth login",
-  "limits.credits_usd.detail": "已用 ${{used}} / ${{limit}} · 剩余 ${{remaining}}"
+  "limits.credits_usd.detail": "已用 ${{used}} / ${{limit}} · 剩余 ${{remaining}}",
+  "settings.local_data.pricing.title": "模型定价",
+  "settings.local_data.pricing.subtitle": "离线使用内置 LiteLLM 价格表与本地覆盖项。仅在你手动点击检查时才会下载最新模型费率。",
+  "settings.local_data.pricing.catalog": "LiteLLM 费率目录",
+  "settings.local_data.pricing.refresh": "检查定价",
+  "settings.local_data.pricing.refreshing": "正在检查定价…",
+  "settings.local_data.pricing.status_cached": "{{count}} 个模型 · 更新于 {{time}}",
+  "settings.local_data.pricing.status_bundled": "{{count}} 个模型 · 内置快照（{{time}}）",
+  "settings.local_data.pricing.status_count": "已加载 {{count}} 个模型",
+  "settings.local_data.pricing.updated": "模型定价已更新（{{count}} 个模型）。",
+  "settings.local_data.pricing.error": "无法刷新模型定价，将继续使用现有本地费率。"
 }

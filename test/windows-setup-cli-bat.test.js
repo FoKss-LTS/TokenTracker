@@ -38,6 +38,7 @@ test("setup-cli-accounts-win.bat covers required CLIs, consoles, masked secrets,
     "https://aistudio.google.com/apikey",
     "Read-Host",
     "-AsSecureString",
+    "PtrToStringBSTR($b)",
     "[Environment]::SetEnvironmentVariable($env:TT_ENV_NAME, $plain, 'User')",
     "init --hooks",
     "--hooks",
@@ -47,4 +48,5 @@ test("setup-cli-accounts-win.bat covers required CLIs, consoles, masked secrets,
   assert.match(content, /node "%TRACKER_BIN%" status/);
   assert.match(content, /node "%TRACKER_BIN%" sync/);
   assert.match(content, /if "%DO_HOOKS%"=="1" goto :install_hooks/);
+  assert.match(content, /if "%DO_STATUS%"=="1" \(call :setup_tracker \|\| goto :fail\)/);
 });

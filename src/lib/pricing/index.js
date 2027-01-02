@@ -14,7 +14,7 @@ const {
   lookupPricing,
   buildLitellmPerMillionMap,
 } = require("./matcher");
-const { loadLitellmData } = require("./litellm-fetcher");
+const { loadLitellmData, fetchUpstream } = require("./litellm-fetcher");
 
 const ZERO_PRICING = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
 const PI_SUBSCRIPTION_SOURCES = new Set([
@@ -47,14 +47,17 @@ function loadSeedSync() {
   try {
     const raw = fs.readFileSync(SEED_SNAPSHOT_PATH, "utf8");
     const parsed = JSON.parse(raw);
+    const generatedAt = typeof parsed?._meta?.generated_at === "string"
+      ? parsed._meta.generated_at
+      : null;
     delete parsed._meta;
-    return parsed;
+    return { data: parsed, generatedAt };
   } catch (e) {
-    return {};
+    return { data: {}, generatedAt: null };
   }
 }
 
-const seedRaw = loadSeedSync();
+const { data: seedRaw, generatedAt: seedGeneratedAt } = loadSeedSync();
 
 const MAX_POSITIVE_CACHE_ENTRIES = 4096;
 // Undated UI/response caches must expire when a scheduled rate becomes current.
@@ -77,10 +80,13 @@ const state = {
   negativeCache: new Set(),
   positiveCache: new Map(),
   refreshPromise: null,
+  manualRefreshPromise: null,
   refreshOptions: null,
   lastRefreshAttempt: 0,
   fetchedAt: null,
+  cachedAt: seedGeneratedAt,
   refreshFailed: false,
+  lastRefreshError: null,
 };
 
 function defaultCachePath() {
@@ -94,12 +100,14 @@ async function ensurePricingLoaded(opts = {}) {
   state.loadingPromise = (async () => {
     try {
       const cachePath = opts.cachePath || defaultCachePath();
-      const { data, source } = await loadLitellmData({ ...opts, cachePath });
+      const { data, source, cachedAt } = await loadLitellmData({ ...opts, cachePath });
       state.litellmRawMap = data || {};
       state.litellmPerMillionMap = buildLitellmPerMillionMap(state.litellmRawMap);
       state.source = source;
       state.refreshOptions = { ...opts, cachePath };
-      state.fetchedAt = source === "upstream" ? new Date().toISOString() : null;
+      state.cachedAt = cachedAt || seedGeneratedAt || null;
+      state.fetchedAt = source === "upstream" ? (cachedAt || new Date().toISOString()) : null;
+      state.lastRefreshError = null;
       state.loaded = true;
       state.revision += 1;
       state.negativeCache.clear();
@@ -113,41 +121,144 @@ async function ensurePricingLoaded(opts = {}) {
   return state.loadingPromise;
 }
 
-// Misses never block a synchronous calculation. Only initialized server processes
-// refresh automatically; a module import (tests, offline tools) does not fetch.
+// Misses never block a synchronous calculation. In this fork, automatic
+// background refreshes stay disabled unless a caller explicitly passes
+// allowRemote: true or injects a custom fetchImpl (e.g. tests).
 function refreshPricing(opts = {}) {
+  const options = { ...(state.refreshOptions || {}), ...opts };
+  const hasCustomFetch = typeof options.fetchImpl === "function" && options.fetchImpl !== fetchUpstream;
+  if (!hasCustomFetch && options.allowRemote !== true) {
+    return Promise.resolve(false);
+  }
   if (state.refreshPromise) return state.refreshPromise;
   const now = opts.now ?? Date.now();
   if (state.lastRefreshAttempt && now - state.lastRefreshAttempt < 60_000) return Promise.resolve(false);
   state.lastRefreshAttempt = now;
   const generation = state.generation;
-  const options = { ...(state.refreshOptions || {}), ...opts };
   state.refreshPromise = (async () => {
     try {
       const result = await loadLitellmData({ ...options, cachePath: options.cachePath || defaultCachePath(), ttlMs: 0 });
       if (generation !== state.generation) return false;
-      if (result.source !== "upstream") { state.refreshFailed = true; return false; }
+      if (result.source !== "upstream") {
+        state.refreshFailed = true;
+        state.lastRefreshError = result.error || null;
+        return false;
+      }
       const map = buildLitellmPerMillionMap(result.data);
-      if (!Object.keys(map).length) { state.refreshFailed = true; return false; }
+      if (!Object.keys(map).length) {
+        state.refreshFailed = true;
+        state.lastRefreshError = "Invalid pricing catalog";
+        return false;
+      }
       state.litellmRawMap = result.data;
       state.litellmPerMillionMap = map;
       state.source = result.source;
-      state.fetchedAt = new Date().toISOString();
+      state.fetchedAt = result.cachedAt || new Date().toISOString();
+      state.cachedAt = state.fetchedAt;
       state.refreshFailed = false;
+      state.lastRefreshError = null;
       state.revision += 1;
       state.negativeCache.clear();
       state.positiveCache.clear();
       return true;
-    } catch (_) { if (generation === state.generation) state.refreshFailed = true; return false; }
+    } catch (e) {
+      if (generation === state.generation) {
+        state.refreshFailed = true;
+        state.lastRefreshError = e?.message || String(e);
+      }
+      return false;
+    }
     finally { if (generation === state.generation) state.refreshPromise = null; }
   })();
   return state.refreshPromise;
 }
 
+// Explicit user-triggered refresh from the UI. Always allows remote LiteLLM
+// fetch and bypasses the 60s automatic miss cooldown while coalescing
+// concurrent clicks.
+function refreshPricingManual(opts = {}) {
+  if (state.manualRefreshPromise) return state.manualRefreshPromise;
+  const generation = state.generation;
+  const options = { ...(state.refreshOptions || {}), ...opts };
+  const cachePath = options.cachePath || defaultCachePath();
+  state.manualRefreshPromise = (async () => {
+    try {
+      const result = await loadLitellmData({
+        ...options,
+        cachePath,
+        ttlMs: 0,
+        allowRemote: true,
+      });
+      if (generation !== state.generation) {
+        return {
+          ok: false,
+          error: "Pricing state reset during refresh",
+          pricing: getPricingHealth(),
+        };
+      }
+      if (result.source !== "upstream") {
+        state.refreshFailed = true;
+        state.lastRefreshError = result.error || "Pricing refresh failed";
+        return {
+          ok: false,
+          error: state.lastRefreshError,
+          pricing: getPricingHealth(),
+        };
+      }
+      const map = buildLitellmPerMillionMap(result.data);
+      if (!Object.keys(map).length) {
+        state.refreshFailed = true;
+        state.lastRefreshError = "Invalid pricing catalog";
+        return {
+          ok: false,
+          error: state.lastRefreshError,
+          pricing: getPricingHealth(),
+        };
+      }
+      state.litellmRawMap = result.data;
+      state.litellmPerMillionMap = map;
+      state.source = "upstream";
+      state.fetchedAt = result.cachedAt || new Date().toISOString();
+      state.cachedAt = state.fetchedAt;
+      state.refreshFailed = false;
+      state.lastRefreshError = null;
+      state.loaded = true;
+      state.revision += 1;
+      state.negativeCache.clear();
+      state.positiveCache.clear();
+      return {
+        ok: true,
+        pricing: getPricingHealth(),
+      };
+    } catch (e) {
+      if (generation === state.generation) {
+        state.refreshFailed = true;
+        state.lastRefreshError = e?.message || String(e);
+      }
+      return {
+        ok: false,
+        error: e?.message || String(e),
+        pricing: getPricingHealth(),
+      };
+    } finally {
+      if (generation === state.generation) state.manualRefreshPromise = null;
+    }
+  })();
+  return state.manualRefreshPromise;
+}
+
 function getPricingHealth() {
-  return { source: state.source, revision: getPricingRevision(), fetched_at: state.fetchedAt,
-    refreshing: !!state.refreshPromise, status: state.refreshFailed || (state.fetchedAt && Date.now() - Date.parse(state.fetchedAt) > 24 * 60 * 60_000) ? "stale" : state.fetchedAt ? "fresh" : "cached",
-    known_models: Object.keys(state.litellmPerMillionMap).length };
+  return {
+    source: state.source,
+    revision: getPricingRevision(),
+    fetched_at: state.fetchedAt,
+    cached_at: state.cachedAt,
+    manual_only: true,
+    refreshing: !!(state.refreshPromise || state.manualRefreshPromise),
+    last_error: state.lastRefreshError,
+    status: state.refreshFailed || (state.fetchedAt && Date.now() - Date.parse(state.fetchedAt) > 24 * 60 * 60_000) ? "stale" : state.fetchedAt ? "fresh" : "cached",
+    known_models: Object.keys(state.litellmPerMillionMap).length,
+  };
 }
 
 // For tests: drop loaded state so a fresh call can re-load. Seeds with the
@@ -158,8 +269,11 @@ function resetPricingForTests() {
   state.refreshOptions = null;
   state.lastRefreshAttempt = 0;
   state.refreshFailed = false;
+  state.lastRefreshError = null;
   state.fetchedAt = null;
+  state.cachedAt = seedGeneratedAt;
   state.refreshPromise = null;
+  state.manualRefreshPromise = null;
   state.loadingPromise = null;
   state.litellmRawMap = seedRaw;
   state.litellmPerMillionMap = buildLitellmPerMillionMap(seedRaw);
@@ -738,6 +852,7 @@ const MODEL_PRICING = curatedOverrides.exact;
 module.exports = {
   ensurePricingLoaded,
   refreshPricing,
+  refreshPricingManual,
   getPricingHealth,
   getPricingRevision,
   getModelPricing,

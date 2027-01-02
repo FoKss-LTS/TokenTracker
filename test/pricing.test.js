@@ -785,17 +785,85 @@ test("fetcher: default loadLitellmData makes no network request and falls back t
   }
 });
 
-test("fetcher: fetchUpstream rejects without calling global fetch", async () => {
+test("fetcher: fetchUpstream rejects without calling global fetch unless allowRemote is true", async () => {
   const realFetch = globalThis.fetch;
   let fetchCalls = 0;
-  globalThis.fetch = async () => {
+  globalThis.fetch = async (url) => {
     fetchCalls += 1;
-    throw new Error("fetchUpstream must not call global fetch");
+    assert.equal(url, fetcher.LITELLM_PRICING_URL);
+    return {
+      ok: true,
+      json: async () => ({
+        "manual-model": { input_cost_per_token: 4e-6, output_cost_per_token: 8e-6 },
+      }),
+    };
   };
   try {
     await assert.rejects(() => fetcher.fetchUpstream(), /disabled/);
     assert.equal(fetchCalls, 0);
+
+    const payload = await fetcher.fetchUpstream({ allowRemote: true });
+    assert.equal(fetchCalls, 1);
+    assert.equal(payload["manual-model"].input_cost_per_token, 4e-6);
+
+    const cachePath = tmpCachePath();
+    const loaded = await fetcher.loadLitellmData({ cachePath, ttlMs: 0, allowRemote: true });
+    assert.equal(fetchCalls, 2);
+    assert.equal(loaded.source, "upstream");
+    assert.ok(loaded.cachedAt);
+    const onDisk = JSON.parse(await fsp.readFile(cachePath, "utf8"));
+    assert.equal(onDisk._meta.cached_at, loaded.cachedAt);
+    assert.ok(onDisk["manual-model"]);
   } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("index: unknown models stay offline after default ensurePricingLoaded and refreshPricingManual updates/retains state", async () => {
+  const realFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  let failNext = false;
+  globalThis.fetch = async () => {
+    fetchCalls += 1;
+    if (failNext) throw new Error("network down");
+    return {
+      ok: true,
+      json: async () => ({
+        "manual-live-model": { input_cost_per_token: 2e-6, output_cost_per_token: 6e-6 },
+      }),
+    };
+  };
+  pricing.resetPricingForTests();
+  try {
+    const cachePath = tmpCachePath();
+    await pricing.ensurePricingLoaded({ cachePath });
+    assert.equal(fetchCalls, 0);
+    assert.equal(pricing.getPricingHealth().status, "cached");
+    assert.equal(pricing.getModelPricingInfo("never-seen-model-xyz").status, "unpriced");
+    assert.equal(pricing.getModelPricing("never-seen-numeric-xyz").input, 0);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(fetchCalls, 0);
+    assert.equal(pricing.getPricingHealth().status, "cached");
+    assert.equal(pricing.getPricingHealth().manual_only, true);
+
+    const beforeRev = pricing.getPricingRevision();
+    const refreshed = await pricing.refreshPricingManual({ cachePath });
+    assert.equal(refreshed.ok, true);
+    assert.equal(fetchCalls, 1);
+    assert.equal(refreshed.pricing.source, "upstream");
+    assert.equal(refreshed.pricing.status, "fresh");
+    assert.ok(pricing.getPricingRevision() > beforeRev);
+    assert.equal(pricing.getModelPricingInfo("manual-live-model").input, 2);
+
+    failNext = true;
+    const failed = await pricing.refreshPricingManual({ cachePath });
+    assert.equal(failed.ok, false);
+    assert.equal(fetchCalls, 2);
+    assert.match(failed.error, /network down/);
+    assert.equal(pricing.getModelPricingInfo("manual-live-model").input, 2);
+    assert.equal(pricing.getPricingHealth().status, "stale");
+  } finally {
+    pricing.resetPricingForTests();
     globalThis.fetch = realFetch;
   }
 });

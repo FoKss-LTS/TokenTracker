@@ -106,7 +106,7 @@ if "%DO_GEMINI%"=="1" call :setup_gemini
 if "%DO_GCLOUD%"=="1" call :setup_gcloud
 if "%DO_CODEX%"=="1" call :setup_codex
 if "%DO_GH%"=="1" call :setup_gh
-if "%DO_STATUS%"=="1" call :setup_tracker
+if "%DO_STATUS%"=="1" (call :setup_tracker || goto :fail)
 goto :done_ok
 
 :setup_claude
@@ -220,7 +220,7 @@ exit /b 0
 
 :save_secret_env
 set "TT_ENV_NAME=%~1"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$s = Read-Host -Prompt ('Enter ' + $env:TT_ENV_NAME + ' (leave blank to skip)') -AsSecureString; if ($s.Length -gt 0) { $b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s); try { $plain = [Runtime.InteropServices.Marshal]::PtrToStringAuto($b); [Environment]::SetEnvironmentVariable($env:TT_ENV_NAME, $plain, 'User'); Write-Host ('Saved ' + $env:TT_ENV_NAME + ' to Windows User environment (restart terminals/apps to pick it up).') } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) } } else { Write-Host 'Skipped.' }"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$s = Read-Host -Prompt ('Enter ' + $env:TT_ENV_NAME + ' (leave blank to skip)') -AsSecureString; if ($s.Length -gt 0) { $b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s); try { $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($b); [Environment]::SetEnvironmentVariable($env:TT_ENV_NAME, $plain, 'User'); Write-Host ('Saved ' + $env:TT_ENV_NAME + ' to Windows User environment (restart terminals/apps to pick it up).') } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) } } else { Write-Host 'Skipped.' }"
 set "TT_ENV_NAME="
 exit /b 0
 

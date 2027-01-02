@@ -5,6 +5,7 @@ import { Button } from "../../ui/components/Button.jsx";
 import { SectionCard, SettingsRow } from "./Controls.jsx";
 import { localUsageAction, readLocalUsageDevices, LOCAL_USAGE_CHANGED_EVENT, LOCAL_USAGE_MAX_BYTES } from "../../lib/local-usage-transfer";
 import { saveLocalUsageExport } from "../../lib/native-bridge";
+import { PricingCatalogCard } from "./PricingCatalogCard.jsx";
 
 const ERROR_CODES = new Set(["invalid_snapshot", "self_import", "snapshot_conflict", "preview_changed",
   "transfer_busy", "legacy_imports", "invalid_queue", "invalid_state", "identity_unavailable", "too_many_devices", "unknown_device"]);
@@ -145,6 +146,7 @@ export function LocalDataSection({ active = true }) {
       </SectionCard>
       {error && <LocalDataNotice tone="error">{error}</LocalDataNotice>}
       {status && <LocalDataNotice>{status}</LocalDataNotice>}
+      <PricingCatalogCard active={active} />
     </div>
   );
 }

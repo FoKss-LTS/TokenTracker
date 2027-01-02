@@ -19,7 +19,7 @@ This hardened fork differs from upstream TokenTracker in these ways:
 - **Skill downloads are off.** The Skills tab manages skills already on disk. Browsing the remote catalog, installing, updating or adding a GitHub repo returns an error and makes no network request.
 - **Your computer's hostname is never sent.** Cloud device registration uses a generic label ("Windows computer", "Mac", "Linux computer"), and CLI sign-in reports only OS and CPU architecture.
 - **No platform (CLI, web dashboard, Windows, or macOS) checks for or installs updates from upstream.** Upstream releases would replace this fork's changes. Update only by manually merging upstream and rebuilding.
-- **Model pricing is offline-only.** TokenTracker uses bundled curated overrides and the bundled LiteLLM seed snapshot (plus any existing local cache) and never fetches `raw.githubusercontent.com/BerriAI/litellm`.
+- **Model pricing refreshes only when you click Check pricing.** Automatic startup and background fetches are off; TokenTracker uses bundled curated overrides and the bundled LiteLLM seed snapshot (plus any existing local cache) until you manually click **Check pricing** in Settings → Local data.
 - **Release notes are offline-only.** The "Recent updates" modal shows bundled offline summaries (plus any existing local cache) and never fetches `api.github.com/repos/xiufengsun/TokenTracker/releases` or `/compare`.
 - **The local dashboard server requires an access key** on every API route and page (see §3.4). The key is not printed when a desktop app supplied it, because that app logs the server's output.
 - **Opening the dashboard contacts no directory or advertising sites.** Upstream's page loads about 18 "listed on" badge images; they are removed here.
@@ -78,7 +78,7 @@ To erase everything TokenTracker knows about you, delete that directory. `tokent
 | **GitHub star count** | `api.github.com` | Nothing but the request itself (public repo metadata). No GitHub token is attached, even if `GH_TOKEN`, `GITHUB_TOKEN` or a `gh` login exists | On dashboard load |
 | **Update check** | `api.github.com` | Nothing but the request itself | Never in this fork (Windows, macOS, and web dashboard) |
 | **CLI update check** | `registry.npmjs.org` | Nothing but the request itself. Disabled in this fork | Never in this fork |
-| **Pricing data refresh** | `raw.githubusercontent.com` | Nothing but the request itself (public model pricing JSON from BerriAI/litellm) | Never in this fork (uses bundled seed snapshot and curated overrides) |
+| **Pricing data refresh** | `raw.githubusercontent.com` | Nothing but the request itself (public model pricing JSON from BerriAI/litellm) | Off by default in this fork (manual only — see §3.2) |
 
 In this fork the heartbeat, dashboard analytics, and Sentry error reporting are **off by default** and are enabled together by a single opt-in:
 
@@ -106,6 +106,7 @@ Audit: [`src/lib/telemetry.js`](../src/lib/telemetry.js), [`dashboard/src/lib/an
 | **Service status page** | Provider status pages (`status.claude.com`, `status.openai.com`, `status.cursor.com`, …) | Nothing but the request itself | Opening the Service Status page |
 | **Reset Radar** | `api.tokentracker.cc` (fallback: `resetbeacon.com`, `claude-resets.com`, `antigravity-resets.com`) | Nothing but the request itself (public reset announcements) | Opening the Reset Radar page (startup prewarm is off in this fork) |
 | **Share card fonts** | `fonts.googleapis.com` | Standard web-font request; Google can see your IP address | Generating a share image |
+| **Pricing data refresh** | `raw.githubusercontent.com` | Nothing but the request itself (public model pricing JSON from BerriAI/litellm) | Clicking **Check pricing** in Settings → Local data |
 | **Skills catalog and downloads** | — | Nothing. Disabled in this fork; the Skills tab only manages skills already on disk | — |
 
 ### 3.3 Never
