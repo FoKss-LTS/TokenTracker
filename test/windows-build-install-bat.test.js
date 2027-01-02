@@ -1,9 +1,17 @@
 const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
 
 const batPath = path.join(__dirname, "..", "build-and-install-win.bat");
+const bundleScriptPath = path.join(
+  __dirname,
+  "..",
+  "TokenTrackerWin",
+  "scripts",
+  "bundle-node.ps1"
+);
 
 test("build-and-install-win.bat uses CRLF line endings", () => {
   const raw = fs.readFileSync(batPath, "utf8");
@@ -46,3 +54,69 @@ test("build-and-install-win.bat follows the Windows build and per-user install c
   assert.ok(robocopyCount >= 2, "expected robocopy for staging and direct install");
   assert.equal(errorlevel8Count, robocopyCount, "every robocopy must check if errorlevel 8");
 });
+
+test("build-and-install-win.bat prefers pwsh and clears PSModulePath on Windows PowerShell fallback", () => {
+  const content = fs.readFileSync(batPath, "utf8");
+  assert.match(content, /where pwsh >nul 2>&1/);
+  assert.match(content, /if not errorlevel 1 set "PS_EXE=pwsh"/);
+  assert.match(content, /if \/I "%PS_EXE%"=="powershell" set "PSModulePath="/);
+  const invocations = content.match(/%PS_EXE% -NoProfile -ExecutionPolicy Bypass/g) || [];
+  assert.equal(invocations.length, 3, "expected all 3 PowerShell invocations to use %PS_EXE%");
+  assert.equal(
+    /^\s*powershell\s+-NoProfile/im.test(content),
+    false,
+    "should not hardcode powershell -NoProfile invocations"
+  );
+});
+
+test("bundle-node.ps1 guards PSModulePath for Windows PowerShell 5.1", () => {
+  const content = fs.readFileSync(bundleScriptPath, "utf8");
+  assert.match(
+    content,
+    /if \(\$PSVersionTable\.PSEdition -eq 'Desktop'\)\s*\{\s*\$env:PSModulePath = "\$PSHOME\\Modules;\$env:PSModulePath"\s*\}/
+  );
+});
+
+test(
+  "Windows PowerShell 5.1 resolves Get-FileHash with PSModulePath guard or cleared PSModulePath",
+  { skip: process.platform !== "win32" },
+  () => {
+    const pwshModuleDir = "C:\\Program Files\\PowerShell\\7\\Modules";
+    const ps51ModuleDir = "C:\\WINDOWS\\system32\\WindowsPowerShell\\v1.0\\Modules";
+    const pollutedEnv = {
+      ...process.env,
+      PSModulePath: `${pwshModuleDir};${ps51ModuleDir}`,
+    };
+
+    const guarded = spawnSync(
+      "powershell",
+      [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        `if ($PSVersionTable.PSEdition -eq 'Desktop') { $env:PSModulePath = "$PSHOME\\Modules;$env:PSModulePath" }; (Get-FileHash -Path '${batPath}' -Algorithm SHA256).Hash`,
+      ],
+      { env: pollutedEnv, encoding: "utf8" }
+    );
+    assert.equal(guarded.status, 0, `guarded powershell failed: ${guarded.stderr}`);
+    const guardedHash = guarded.stdout.trim();
+    assert.match(guardedHash, /^[0-9A-F]{64}$/);
+
+    const clearedEnv = { ...pollutedEnv };
+    delete clearedEnv.PSModulePath;
+    const cleared = spawnSync(
+      "powershell",
+      [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        `(Get-FileHash -Path '${batPath}' -Algorithm SHA256).Hash`,
+      ],
+      { env: clearedEnv, encoding: "utf8" }
+    );
+    assert.equal(cleared.status, 0, `cleared PSModulePath powershell failed: ${cleared.stderr}`);
+    assert.equal(cleared.stdout.trim(), guardedHash);
+  }
+);

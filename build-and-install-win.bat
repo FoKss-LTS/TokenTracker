@@ -63,8 +63,17 @@ where npm >nul 2>&1
 if errorlevel 1 echo ERROR: npm not found on PATH. Install Node.js 20+ and try again. & goto :fail
 where dotnet >nul 2>&1
 if errorlevel 1 echo ERROR: dotnet not found on PATH. Install the .NET 8 SDK and try again. & goto :fail
-where powershell >nul 2>&1
-if errorlevel 1 echo ERROR: powershell not found on PATH. & goto :fail
+set "PS_EXE="
+where pwsh >nul 2>&1
+if not errorlevel 1 set "PS_EXE=pwsh"
+if not defined PS_EXE (
+    where powershell >nul 2>&1
+    if not errorlevel 1 set "PS_EXE=powershell"
+)
+if not defined PS_EXE echo ERROR: Neither pwsh nor powershell found on PATH. & goto :fail
+rem Fallback to Windows PowerShell 5.1 only when PowerShell 7 (pwsh) is not installed;
+rem clear PSModulePath so a parent pwsh shell cannot shadow PS 5.1 built-in modules (e.g. Get-FileHash).
+if /I "%PS_EXE%"=="powershell" set "PSModulePath="
 
 set "APP_VERSION="
 for /f "usebackq delims=" %%V in (`node -p "require('./package.json').version"`) do set "APP_VERSION=%%V"
@@ -92,7 +101,7 @@ if errorlevel 1 echo ERROR: dashboard build failed. & goto :fail
 rem Step 3: Bundle pinned Node.js + CLI + built dashboard into EmbeddedServer.
 echo [3/6] Bundling EmbeddedServer...
 set "NODE_CACHE_DIR=%LOCALAPPDATA%\TokenTracker\build-cache\ttnode-22.22.2"
-powershell -NoProfile -ExecutionPolicy Bypass -File "%BUNDLE_SCRIPT%"
+%PS_EXE% -NoProfile -ExecutionPolicy Bypass -File "%BUNDLE_SCRIPT%"
 if errorlevel 1 echo ERROR: bundle-node.ps1 failed. & goto :fail
 
 rem Step 4: Publish self-contained win-x64 TokenTracker executable.
@@ -137,12 +146,12 @@ taskkill /IM TokenTracker.exe /T >nul 2>&1
 timeout /t 2 /nobreak >nul
 taskkill /F /IM TokenTracker.exe /T >nul 2>&1
 set "TT_INSTALL_DIR=%INSTALL_DIR%"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$prefix = [IO.Path]::GetFullPath((Join-Path $env:TT_INSTALL_DIR 'EmbeddedServer')) + [IO.Path]::DirectorySeparatorChar; Get-CimInstance Win32_Process -Filter 'Name = ''node.exe''' -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+%PS_EXE% -NoProfile -ExecutionPolicy Bypass -Command "$prefix = [IO.Path]::GetFullPath((Join-Path $env:TT_INSTALL_DIR 'EmbeddedServer')) + [IO.Path]::DirectorySeparatorChar; Get-CimInstance Win32_Process -Filter 'Name = ''node.exe''' -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
 if not exist "%INSTALL_DIR%" mkdir "%INSTALL_DIR%"
 if not exist "%INSTALL_DIR%" echo ERROR: Could not create install directory: %INSTALL_DIR% & goto :fail
 robocopy "%PUBLISH_DIR%" "%INSTALL_DIR%" /MIR /NFL /NDL /NJH /NJS /NC /NS
 if errorlevel 8 echo ERROR: robocopy failed while installing to %INSTALL_DIR%. & goto :fail
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$sh = New-Object -ComObject WScript.Shell; $lnk = $sh.CreateShortcut((Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\TokenTracker.lnk')); $lnk.TargetPath = Join-Path $env:TT_INSTALL_DIR 'TokenTracker.exe'; $lnk.WorkingDirectory = $env:TT_INSTALL_DIR; $lnk.IconLocation = (Join-Path $env:TT_INSTALL_DIR 'TokenTracker.exe') + ',0'; $lnk.Save()"
+%PS_EXE% -NoProfile -ExecutionPolicy Bypass -Command "$sh = New-Object -ComObject WScript.Shell; $lnk = $sh.CreateShortcut((Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\TokenTracker.lnk')); $lnk.TargetPath = Join-Path $env:TT_INSTALL_DIR 'TokenTracker.exe'; $lnk.WorkingDirectory = $env:TT_INSTALL_DIR; $lnk.IconLocation = (Join-Path $env:TT_INSTALL_DIR 'TokenTracker.exe') + ',0'; $lnk.Save()"
 if errorlevel 1 echo ERROR: Failed to create Start Menu shortcut. & goto :fail
 
 :install_done
