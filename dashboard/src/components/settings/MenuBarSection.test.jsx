@@ -5,9 +5,10 @@ import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as nativeBridge from "../../lib/native-bridge.js";
 import { LocaleProvider } from "../../ui/foundation/LocaleProvider.jsx";
-import { MenuBarSection } from "./MenuBarSection.jsx";
+import { MenuBarSection, NativeAppFooter } from "./MenuBarSection.jsx";
 
 const nativeSettingsMock = vi.hoisted(() => ({
+  available: true,
   settings: {
     toastOnReset: true,
     confettiOnReset: true,
@@ -23,7 +24,7 @@ const nativeSettingsMock = vi.hoisted(() => ({
 
 vi.mock("../../hooks/use-native-settings.js", () => ({
   useNativeSettings: () => ({
-    available: true,
+    available: nativeSettingsMock.available,
     settings: nativeSettingsMock.settings,
     setSetting: nativeSettingsMock.setSetting,
     runAction: nativeSettingsMock.runAction,
@@ -171,6 +172,35 @@ describe("MenuBarSection Windows close behavior", () => {
     } finally {
       platform.mockRestore();
       nativeSettingsMock.settings = original;
+    }
+  });
+});
+
+describe("NativeAppFooter", () => {
+  it("omits upstream update checks when running outside a native host", () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const originalAvailable = nativeSettingsMock.available;
+    nativeSettingsMock.available = false;
+    try {
+      render(
+        <MemoryRouter>
+          <LocaleProvider>
+            <NativeAppFooter />
+          </LocaleProvider>
+        </MemoryRouter>,
+      );
+
+      expect(screen.getByText("settings.menubar.updates.footerCore")).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "settings.menubar.recentUpdates" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: /settings\.menubar\.checkUpdates/ }),
+      ).toBeNull();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      nativeSettingsMock.available = originalAvailable;
+      fetchSpy.mockRestore();
     }
   });
 });
