@@ -15,6 +15,12 @@ param([switch]$Clean)
 
 $ErrorActionPreference = 'Stop'
 
+# Guard against a parent PowerShell 7 session leaking its PSModulePath through cmd.exe
+# into Windows PowerShell 5.1, which shadows built-in modules such as Get-FileHash.
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+    $env:PSModulePath = "$PSHOME\Modules;$env:PSModulePath"
+}
+
 # Keep this pinned version in sync with TokenTrackerBar/scripts/bundle-node.sh.
 $ExpectedNodeVersion = '22.22.2'
 $NodeVersion = if ($env:NODE_VERSION) { $env:NODE_VERSION } else { $ExpectedNodeVersion }
