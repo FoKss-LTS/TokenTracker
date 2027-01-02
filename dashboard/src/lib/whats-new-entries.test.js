@@ -160,20 +160,23 @@ describe("fetchWhatsNew error and parser hardening", () => {
     expect(result.entries).toEqual([]);
   });
 
-  it("keeps bundled notes visible while flagging remoteIncomplete when all-mode remote fails", async () => {
+  it("returns bundled notes offline without calling fetch in all mode", async () => {
     const { fetchWhatsNew } = await import("./whats-new.js");
+    let fetchCalls = 0;
     const result = await fetchWhatsNew({
       mode: "all",
       currentVersion: "1.5.56",
       locale: "zh",
       useLocalApi: false,
       fetchImpl: async () => {
-        throw new Error("offline");
+        fetchCalls += 1;
+        throw new Error("must not fetch remote GitHub releases");
       },
     });
+    expect(fetchCalls).toBe(0);
     expect(result.entries.length).toBeGreaterThanOrEqual(8);
     expect(result.fetchError).toBe(false);
-    expect(result.remoteIncomplete).toBe(true);
+    expect(result.remoteIncomplete).toBe(false);
   });
 
   it("drops pure-noise bullets in parseGitHubReleaseBody instead of restoring CI lines", async () => {

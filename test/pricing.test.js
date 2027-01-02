@@ -767,6 +767,39 @@ test("fetcher: fetch failure with stale cache prefers stale cache over seed", as
   assert.ok(result.data["stale-but-real"]);
 });
 
+test("fetcher: default loadLitellmData makes no network request and falls back to seed snapshot", async () => {
+  const realFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = async () => {
+    fetchCalls += 1;
+    throw new Error("loadLitellmData must not fetch upstream pricing");
+  };
+  try {
+    const cachePath = tmpCachePath();
+    const result = await fetcher.loadLitellmData({ cachePath });
+    assert.equal(fetchCalls, 0);
+    assert.equal(result.source, "seed-snapshot");
+    assert.ok(result.data["gpt-5"], "seed must contain gpt-5");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("fetcher: fetchUpstream rejects without calling global fetch", async () => {
+  const realFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = async () => {
+    fetchCalls += 1;
+    throw new Error("fetchUpstream must not call global fetch");
+  };
+  try {
+    await assert.rejects(() => fetcher.fetchUpstream(), /disabled/);
+    assert.equal(fetchCalls, 0);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
 // ─────────────────────────────────────────────────────────────────────────────
 // index.js — public API + negative cache + computeRowCost contract
 

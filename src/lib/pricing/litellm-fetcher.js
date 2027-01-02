@@ -52,18 +52,8 @@ async function loadSeedSnapshot() {
   }
 }
 
-async function fetchUpstream({ url = LITELLM_PRICING_URL, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS } = {}) {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, { signal: ctrl.signal });
-    if (!res.ok) {
-      throw new Error(`LiteLLM fetch failed: HTTP ${res.status} ${res.statusText}`);
-    }
-    return await res.json();
-  } finally {
-    clearTimeout(timer);
-  }
+async function fetchUpstream() {
+  throw new Error("Remote LiteLLM pricing refresh is disabled in this fork");
 }
 
 const RATE_FIELDS = ["input_cost_per_token", "output_cost_per_token", "cache_read_input_token_cost", "cache_creation_input_token_cost"];
@@ -155,13 +145,15 @@ async function loadLitellmData({
     }
   }
 
-  // 2. Fetch upstream
-  try {
-    const upstream = await fetchImpl({ url, timeoutMs: fetchTimeoutMs });
-    const slim = await writeCache(cachePath, upstream);
-    return { data: slim, source: "upstream" };
-  } catch (e) {
-    log("warn", `[pricing] upstream fetch failed: ${e?.message || e}`);
+  // 2. Fetch upstream (disabled in this fork unless a caller injects a custom fetchImpl)
+  if (fetchImpl !== fetchUpstream) {
+    try {
+      const upstream = await fetchImpl({ url, timeoutMs: fetchTimeoutMs });
+      const slim = await writeCache(cachePath, upstream);
+      return { data: slim, source: "upstream" };
+    } catch (e) {
+      log("warn", `[pricing] upstream fetch failed: ${e?.message || e}`);
+    }
   }
 
   // 3. Stale disk cache (better than seed)

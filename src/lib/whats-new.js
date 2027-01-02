@@ -474,6 +474,11 @@ function createWhatsNewService({
       return { releases: cached.releases, fetchError: false, stale: false };
     }
 
+    // Disabled in this fork: never contact GitHub Releases unless a caller injects fetchImpl.
+    if (typeof fetchImpl !== "function") {
+      return { releases: cached ? cached.releases : [], fetchError: false, stale: false };
+    }
+
     if (!inFlight) {
       lastAttemptAt = ts;
       inFlight = (async () => {
@@ -516,7 +521,7 @@ function createWhatsNewService({
     { skipVersions = new Set(), maxLookups = maxCompareLookups } = {},
   ) {
     if (!Array.isArray(entries) || entries.length === 0) return [];
-    const doFetch = fetchImpl || globalThis.fetch;
+    const doFetch = typeof fetchImpl === "function" ? fetchImpl : null;
     const initialCache = loadCache();
     const existingCompareCache =
       initialCache?.compareCache && typeof initialCache.compareCache === "object"
@@ -560,7 +565,12 @@ function createWhatsNewService({
         continue;
       }
 
-      if (rateLimited || lookups >= maxLookups || typeof doFetch !== "function") {
+      if (!doFetch) {
+        enriched.push(entry);
+        continue;
+      }
+
+      if (rateLimited || lookups >= maxLookups) {
         enriched.push({ ...entry, compareIncomplete: true });
         continue;
       }

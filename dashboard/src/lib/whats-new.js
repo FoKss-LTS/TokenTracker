@@ -317,47 +317,21 @@ export function openExternalReleaseUrl(url) {
   window.open(safeUrl, "_blank", "noopener,noreferrer");
 }
 
-async function fetchDirectGitHubReleases(currentVersion, locale, fetchImpl) {
+async function fetchDirectGitHubReleases(currentVersion, locale) {
   const bundled = selectBundledUpTo(currentVersion, locale);
-  try {
-    const res = await fetchImpl(GITHUB_RELEASES_API_URL, {
-      method: "GET",
-      headers: { Accept: "application/vnd.github+json" },
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const payload = await res.json();
-    if (!Array.isArray(payload)) throw new Error("Invalid payload");
-    const normalized = payload.map(normalizeGitHubRelease).filter(Boolean);
-    const remoteEntries = selectReleasesUpTo(normalized, currentVersion);
-    const entries = mergeWhatsNewEntries(bundled, remoteEntries);
-    return {
-      currentVersion: normalizeVersion(currentVersion),
-      seenVersion: readLocalSeenVersion() || null,
-      shouldPrompt: false,
-      isFreshInstall: false,
-      releasesUrl: RELEASES_PAGE_URL,
-      entries,
-      totalMatching: entries.length,
-      fetchError: false,
-      stale: false,
-      incomplete: false,
-      remoteIncomplete: false,
-    };
-  } catch {
-    return {
-      currentVersion: normalizeVersion(currentVersion),
-      seenVersion: readLocalSeenVersion() || null,
-      shouldPrompt: false,
-      isFreshInstall: false,
-      releasesUrl: RELEASES_PAGE_URL,
-      entries: bundled,
-      totalMatching: bundled.length,
-      fetchError: bundled.length === 0,
-      stale: false,
-      incomplete: true,
-      remoteIncomplete: true,
-    };
-  }
+  return {
+    currentVersion: normalizeVersion(currentVersion),
+    seenVersion: readLocalSeenVersion() || null,
+    shouldPrompt: false,
+    isFreshInstall: false,
+    releasesUrl: RELEASES_PAGE_URL,
+    entries: bundled,
+    totalMatching: bundled.length,
+    fetchError: false,
+    stale: false,
+    incomplete: false,
+    remoteIncomplete: false,
+  };
 }
 
 export async function fetchWhatsNew({
@@ -454,7 +428,7 @@ export async function fetchWhatsNew({
   }
 
   if (normalizedMode === "all") {
-    return fetchDirectGitHubReleases(normCurrent, locale, fetchImpl);
+    return fetchDirectGitHubReleases(normCurrent, locale);
   }
 
   return {
